@@ -20,6 +20,9 @@ LocalForge IDE is a desktop development environment built entirely with Python a
 
 ---
 
+![Main Window](screenshots/main-window.png) 
+
+
 ## ✨ Features
 
 ### 🖥️ Modern Development Environment
