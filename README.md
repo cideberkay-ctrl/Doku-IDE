@@ -164,15 +164,15 @@ Available features depend on the selected backend and configuration.
 ```text
 LocalForge/
 │
-├── config/
+├
 ├── icons/
 ├── localforge/
 │   ├── ai/
 │   ├── core/
 │   └── ui/
 │
-├── plugins/
-├── tests/
+├
+├
 ├── requirements.txt
 ├── run.py
 ├── README.md
