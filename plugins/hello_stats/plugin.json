@@ -1,0 +1,8 @@
+{
+  "id": "hello_stats",
+  "name": "Proje İstatistikleri",
+  "version": "1.0.0",
+  "description": "Örnek eklenti: Eklenti sisteminin çalıştığını terminal geçmişine yazar.",
+  "author": "LocalForge",
+  "entry": "plugin.py"
+}
