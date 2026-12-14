@@ -1,3 +1,15 @@
+<p align="center">
+  <img src="icons/app/logo.png" width="140" alt="LocalForge Logo">
+</p>
+
+<h1 align="center">LocalForge IDE</h1>
+
+<p align="center">
+  A Local AI-Powered Python IDE
+</p>
+
+
+
 # LocalForge IDE
 
 **A modern, open-source Python IDE powered by local artificial intelligence.**
