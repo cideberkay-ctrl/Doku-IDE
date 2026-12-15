@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from localforge.core.icon_manager import IconManager
+from localforge.core.language_manager import LanguageManager
 from localforge.core.project_manager import ProjectManager
 
 
@@ -52,11 +53,16 @@ class FileExplorerPanel(QWidget):
         project_manager: ProjectManager,
         parent=None,
         icon_manager: IconManager | None = None,
+        language_manager: LanguageManager | None = None,
     ) -> None:
         super().__init__(parent)
         self.project_manager = project_manager
         self.icon_manager = icon_manager
+        self.language_manager = language_manager
         self._build_ui()
+        if self.language_manager is not None:
+            self.language_manager.language_changed.connect(self._retranslate)
+        self._retranslate()
 
     def _build_ui(self) -> None:
         layout = QVBoxLayout(self)
@@ -66,6 +72,7 @@ class FileExplorerPanel(QWidget):
         header = QLabel("DOSYA GEZGİNİ")
         header.setObjectName("panelHeader")
         layout.addWidget(header)
+        self.header = header
 
         # Action buttons
         btn_row = QHBoxLayout()
@@ -131,12 +138,12 @@ class FileExplorerPanel(QWidget):
 
     def _on_new_file(self) -> None:
         if self.project_manager.project_root is None:
-            QMessageBox.warning(self, "Proje Yok", "Önce bir proje klasörü açın.")
+            QMessageBox.warning(self, self._tr("no_project"), self._tr("open_project_first"))
             return
         base_dir = self._selected_relative_dir()
         prefix = f"{base_dir}/" if base_dir else ""
         name, ok = QInputDialog.getText(
-            self, "Yeni Dosya", "Dosya adı (ör. main.py):", text=prefix
+            self, self._tr("new_file_title"), self._tr("new_file_prompt"), text=prefix
         )
         if ok and name.strip():
             try:
@@ -144,23 +151,23 @@ class FileExplorerPanel(QWidget):
                 self.project_changed.emit()
                 self.file_open_requested.emit(str(created))
             except Exception as exc:
-                QMessageBox.critical(self, "Hata", str(exc))
+                QMessageBox.critical(self, self._tr("error"), str(exc))
 
     def _on_new_folder(self) -> None:
         if self.project_manager.project_root is None:
-            QMessageBox.warning(self, "Proje Yok", "Önce bir proje klasörü açın.")
+            QMessageBox.warning(self, self._tr("no_project"), self._tr("open_project_first"))
             return
         base_dir = self._selected_relative_dir()
         prefix = f"{base_dir}/" if base_dir else ""
         name, ok = QInputDialog.getText(
-            self, "Yeni Klasör", "Klasör adı:", text=prefix
+            self, self._tr("new_folder_title"), self._tr("folder_name_prompt"), text=prefix
         )
         if ok and name.strip():
             try:
                 self.project_manager.create_folder(name.strip())
                 self.project_changed.emit()
             except Exception as exc:
-                QMessageBox.critical(self, "Hata", str(exc))
+                QMessageBox.critical(self, self._tr("error"), str(exc))
 
     def _on_delete(self) -> None:
         if self.project_manager.project_root is None:
@@ -170,12 +177,12 @@ class FileExplorerPanel(QWidget):
             return
         target = Path(self.fs_model.filePath(idx))
         if target.resolve() == self.project_manager.project_root:
-            QMessageBox.warning(self, "Uyarı", "Proje kök klasörü silinemez.")
+            QMessageBox.warning(self, self._tr("warning"), self._tr("root_delete_warning"))
             return
         reply = QMessageBox.question(
             self,
-            "Silme Onayı",
-            f"'{target.name}' kalıcı olarak silinsin mi?",
+            self._tr("delete_confirmation"),
+            self._tr("delete_question", name=target.name),
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
         if reply == QMessageBox.StandardButton.Yes:
@@ -184,7 +191,7 @@ class FileExplorerPanel(QWidget):
                 self.project_manager.delete_path(rel)
                 self.project_changed.emit()
             except Exception as exc:
-                QMessageBox.critical(self, "Hata", str(exc))
+                QMessageBox.critical(self, self._tr("error"), str(exc))
 
     def _on_search_changed(self, text: str) -> None:
         query = text.strip()
@@ -210,3 +217,18 @@ class FileExplorerPanel(QWidget):
         path_str = item.data(Qt.ItemDataRole.UserRole)
         if path_str:
             self.file_open_requested.emit(path_str)
+
+    def _tr(self, key: str, **values) -> str:
+        if self.language_manager is not None:
+            return self.language_manager.tr(key, **values)
+        from localforge.core.language_manager import TRANSLATIONS
+        return TRANSLATIONS["en"].get(key, key.replace("_", " ").title())
+
+    def _retranslate(self, *_args) -> None:
+        if not hasattr(self, "header"):
+            return
+        self.header.setText(self._tr("file_explorer").upper())
+        self.btn_new_file.setText(self._tr("new_file"))
+        self.btn_new_folder.setText(self._tr("new_folder"))
+        self.btn_delete.setText(self._tr("delete"))
+        self.search_input.setPlaceholderText(self._tr("search_files"))

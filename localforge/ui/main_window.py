@@ -1,4 +1,3 @@
-
 """MainWindow assembling the bilingual, modern LocalForge IDE."""
 
 from __future__ import annotations
@@ -13,17 +12,24 @@ from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QFileDialog,
+    QFrame,
+    QHBoxLayout,
     QLabel,
     QListWidget,
+    QMenuBar,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
     QSplitter,
+    QStackedWidget,
     QTabWidget,
     QToolBar,
+    QPushButton,
+    QVBoxLayout,
+    QWidget,
 )
 
-from localforge.core.config import ConfigManager
+from localforge.core.config import ConfigManager, normalize_language
 from localforge.core.icon_manager import IconManager
 from localforge.core.ide_bridge import IDEBridge
 from localforge.core.language_manager import LanguageManager
@@ -34,6 +40,7 @@ from localforge.core.llama_engine import (
 from localforge.core.plugin_manager import PluginManager
 from localforge.core.project_manager import ProjectManager
 from localforge.core.system_monitor import get_system_stats
+from localforge.ui.activity_bar import ActivityBar
 from localforge.ui.ai_chat import AIChatPanel
 from localforge.ui.code_editor import EditorTabWidget
 from localforge.ui.diff_viewer import DiffViewerWidget
@@ -41,6 +48,9 @@ from localforge.ui.file_explorer import FileExplorerPanel
 from localforge.ui.model_selector import ModelSelectorWidget
 from localforge.ui.settings_dialog import SettingsDialog
 from localforge.ui.terminal_panel import TerminalPanel
+from localforge.ui.design_system import premium_stylesheet
+from localforge.ui.title_bar import LocalForgeTitleBar
+from localforge.ui.welcome_widget import WelcomeWidget
 
 
 class MainWindow(QMainWindow):
@@ -52,6 +62,10 @@ class MainWindow(QMainWindow):
     ) -> None:
         super().__init__()
 
+        self.setWindowFlags(
+            self.windowFlags() | Qt.WindowType.FramelessWindowHint
+        )
+
         self.config_manager = config_manager or ConfigManager()
         self.language_manager = LanguageManager(self.config_manager)
 
@@ -62,6 +76,7 @@ class MainWindow(QMainWindow):
 
         self._current_project_name = ""
         self._has_project = False
+        self._ui_initialized = False
 
         self.setMinimumSize(1050, 650)
         self._apply_app_icon()
@@ -70,9 +85,7 @@ class MainWindow(QMainWindow):
         self.resize(cfg.window_width, cfg.window_height)
 
         self._auto_discover_engine()
-        self._build_panels()
-        self._build_menu_and_toolbar()
-        self._build_status_bar()
+        self._initialize_ui()
 
         self._retranslate_ui()
         self._apply_theme(cfg.theme)
@@ -86,9 +99,18 @@ class MainWindow(QMainWindow):
         if last_project and Path(last_project).is_dir():
             self.open_project(Path(last_project))
         else:
-            self.statusBar().showMessage(
-                self._tr("choose_project")
-            )
+            self.statusBar().showMessage(self._tr("choose_project"))
+            if hasattr(self, "workspace_stack"):
+                self.workspace_stack.setCurrentWidget(self.welcome)
+
+    def _initialize_ui(self) -> None:
+        """Build the single application UI tree exactly once."""
+        if self._ui_initialized:
+            raise RuntimeError("LocalForge UI has already been initialized.")
+        self._build_panels()
+        self._build_menu_and_toolbar()
+        self._build_status_bar()
+        self._ui_initialized = True
 
     # ---------------------------------------------------------
     # Translation
@@ -100,7 +122,10 @@ class MainWindow(QMainWindow):
     def _apply_language(self, language: str | None = None) -> None:
         """Refresh visible main-window strings after a language change."""
         if language:
-            self.config_manager.app_config.language = language
+            normalized = normalize_language(language)
+            self.config_manager.app_config.language = normalized
+            self.config_manager.save_global()
+            self.language_manager.language_changed.emit(normalized)
 
         self._retranslate_ui()
 
@@ -129,6 +154,7 @@ class MainWindow(QMainWindow):
 
         if hasattr(self, "file_menu"):
             self.file_menu.setTitle(self._tr("file"))
+            self.edit_menu.setTitle(self._tr("edit"))
             self.run_menu.setTitle(self._tr("run"))
             self.view_menu.setTitle(self._tr("view"))
             self.plugins_menu.setTitle(self._tr("plugins"))
@@ -139,6 +165,11 @@ class MainWindow(QMainWindow):
             )
             self.act_save.setText(self._tr("save"))
             self.act_exit.setText(self._tr("exit"))
+            self.act_undo.setText(self._tr("undo"))
+            self.act_redo.setText(self._tr("redo"))
+            self.act_cut.setText(self._tr("cut"))
+            self.act_copy.setText(self._tr("copy"))
+            self.act_paste.setText(self._tr("paste"))
             self.act_run.setText(self._tr("run_python"))
             self.act_toggle_theme.setText(
                 self._tr("toggle_theme")
@@ -172,8 +203,17 @@ class MainWindow(QMainWindow):
                 0, self._tr("terminal")
             )
             self.bottom_tabs.setTabText(
-                1, self._tr("ai_logs")
+                1, self._tr("output")
             )
+            self.bottom_tabs.setTabText(
+                2, self._tr("problems")
+            )
+            self.bottom_tabs.setTabText(
+                3, self._tr("ai_logs")
+            )
+
+        if hasattr(self, "problems_panel"):
+            self.problems_panel.setPlaceholderText(self._tr("problems_empty"))
 
         if hasattr(self, "right_tabs"):
             self.right_tabs.setTabText(
@@ -193,10 +233,13 @@ class MainWindow(QMainWindow):
             self.main_toolbar.setWindowTitle(
                 self._tr("toolbar_title")
             )
+        if hasattr(self, "main_toolbar"):
+            self.main_toolbar.setWindowTitle(self._tr("toolbar_title"))
 
-        if hasattr(self, "gpu_lbl"):
-            self.gpu_lbl.setText(
-                self._tr("gpu_checking")
+        if hasattr(self, "title_bar"):
+            self.title_bar.retranslate()
+            self.title_bar.set_project_name(
+                self._current_project_name if self._has_project else ""
             )
 
         if hasattr(self, "model_conn_lbl"):
@@ -246,6 +289,7 @@ class MainWindow(QMainWindow):
             self.project_manager,
             self,
             icon_manager=self.icon_manager,
+            language_manager=self.language_manager,
         )
         self.extensions_list = QListWidget(self)
 
@@ -258,21 +302,35 @@ class MainWindow(QMainWindow):
             self._tr("plugins"),
         )
 
-        self.editor_tabs = EditorTabWidget(self)
+        self.editor_tabs = EditorTabWidget(self, language_manager=self.language_manager)
 
         self.bottom_tabs = QTabWidget(self)
         self.bottom_tabs.setObjectName("bottomTabs")
         self.bottom_tabs.setDocumentMode(True)
 
-        self.terminal = TerminalPanel(self)
+        self.terminal = TerminalPanel(self, language_manager=self.language_manager)
 
         self.ai_logs = QPlainTextEdit(self)
         self.ai_logs.setReadOnly(True)
         self.ai_logs.setMaximumBlockCount(2000)
 
+        self.problems_panel = QPlainTextEdit(self)
+        self.problems_panel.setObjectName("problemsPanel")
+        self.problems_panel.setReadOnly(True)
+        self.problems_panel.setPlaceholderText(self._tr("problems_empty"))
+
         self.bottom_tabs.addTab(
             self.terminal,
             self._tr("terminal"),
+        )
+        self.bottom_tabs.addTab(
+            self.terminal.output_view,
+            self._tr("output"),
+        )
+        self.terminal.output_view.setObjectName("terminalOutputView")
+        self.bottom_tabs.addTab(
+            self.problems_panel,
+            self._tr("problems"),
         )
         self.bottom_tabs.addTab(
             self.ai_logs,
@@ -297,6 +355,7 @@ class MainWindow(QMainWindow):
             server_manager=self.server_manager,
             icon_manager=self.icon_manager,
             ide_bridge=self.ide_bridge,
+            language_manager=self.language_manager,
         )
 
         self.thinker_view = QPlainTextEdit(self)
@@ -305,7 +364,7 @@ class MainWindow(QMainWindow):
             self._tr("thinker_ready")
         )
 
-        self.diff_viewer = DiffViewerWidget(self)
+        self.diff_viewer = DiffViewerWidget(self, language_manager=self.language_manager)
         self.task_history = QListWidget(self)
 
         self.right_tabs.addTab(
@@ -343,7 +402,10 @@ class MainWindow(QMainWindow):
         center_bottom_split.setChildrenCollapsible(False)
         center_bottom_split.addWidget(self.editor_tabs)
         center_bottom_split.addWidget(self.bottom_tabs)
-        center_bottom_split.setSizes([700, 200])
+        center_bottom_split.setCollapsible(1, True)
+        center_bottom_split.setStretchFactor(0, 7)
+        center_bottom_split.setStretchFactor(1, 2)
+        center_bottom_split.setSizes([680, 220])
 
         self.main_splitter = QSplitter(
             Qt.Orientation.Horizontal,
@@ -357,12 +419,48 @@ class MainWindow(QMainWindow):
         self.main_splitter.addWidget(center_bottom_split)
         self.main_splitter.addWidget(self.right_tabs)
 
-        self.main_splitter.setStretchFactor(0, 0)
-        self.main_splitter.setStretchFactor(1, 1)
-        self.main_splitter.setStretchFactor(2, 0)
-        self.main_splitter.setSizes([230, 850, 380])
+        self.left_tabs.setMinimumWidth(170)
+        center_bottom_split.setMinimumWidth(320)
+        self.right_tabs.setMinimumWidth(220)
+        self.main_splitter.setStretchFactor(0, 18)
+        self.main_splitter.setStretchFactor(1, 62)
+        self.main_splitter.setStretchFactor(2, 20)
+        self.main_splitter.setSizes([270, 930, 300])
 
-        self.setCentralWidget(self.main_splitter)
+        self.activity_bar = ActivityBar(
+            str(Path(__file__).resolve().parents[2] / "icons/activity"),
+            language_manager=self.language_manager,
+            parent=self,
+        )
+        self.activity_bar.view_requested.connect(self._on_activity_view)
+
+        self.welcome = WelcomeWidget(
+            language_manager=self.language_manager,
+            parent=self,
+        )
+        self.welcome.open_project_requested.connect(self._choose_project)
+        self.welcome.new_project_requested.connect(self._choose_project)
+        self.welcome.open_file_requested.connect(self._choose_file)
+        self.welcome.new_file_requested.connect(self._create_file_from_welcome)
+        self.welcome.recent_project_requested.connect(
+            lambda path: self.open_project(Path(path))
+        )
+        self.welcome.ai_task_requested.connect(self._start_welcome_ai_task)
+        self.welcome.set_recent_projects(
+            self.config_manager.app_config.recent_project_paths
+        )
+
+        self.workspace_stack = QStackedWidget(self)
+        self.workspace_stack.addWidget(self.welcome)
+        self.workspace_stack.addWidget(self.main_splitter)
+
+        shell = QWidget(self)
+        shell_layout = QHBoxLayout(shell)
+        shell_layout.setContentsMargins(0, 0, 0, 0)
+        shell_layout.setSpacing(0)
+        shell_layout.addWidget(self.activity_bar)
+        shell_layout.addWidget(self.workspace_stack, 1)
+        self.setCentralWidget(shell)
 
         # Signals
         self.file_explorer.file_open_requested.connect(
@@ -393,6 +491,15 @@ class MainWindow(QMainWindow):
         self.diff_viewer.rejected.connect(
             self._on_diff_rejected
         )
+        self.diff_viewer.action_accepted.connect(
+            self.ai_chat.approve_pending_action
+        )
+        self.diff_viewer.action_rejected.connect(
+            self.ai_chat.reject_pending_action
+        )
+        self.ai_chat.action_preview_requested.connect(
+            self.diff_viewer.set_current_file
+        )
         self.editor_tabs.active_file_changed.connect(
             self._on_active_file_changed
         )
@@ -409,7 +516,15 @@ class MainWindow(QMainWindow):
     # ---------------------------------------------------------
 
     def _build_menu_and_toolbar(self) -> None:
-        menu_bar = self.menuBar()
+        header = QWidget(self)
+        header.setObjectName("mainHeader")
+        header_layout = QVBoxLayout(header)
+        header_layout.setContentsMargins(0, 0, 0, 0)
+        header_layout.setSpacing(0)
+
+        self.menu_bar = QMenuBar(header)
+        self.menu_bar.setObjectName("mainMenuBar")
+        menu_bar = self.menu_bar
 
         self.file_menu = menu_bar.addMenu(
             self._tr("file")
@@ -447,6 +562,25 @@ class MainWindow(QMainWindow):
         self.file_menu.addAction(self.act_save)
         self.file_menu.addSeparator()
         self.file_menu.addAction(self.act_exit)
+
+        self.edit_menu = menu_bar.addMenu(self._tr("edit"))
+        self.act_undo = QAction(self._tr("undo"), self)
+        self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
+        self.act_undo.triggered.connect(self._edit_undo)
+        self.act_redo = QAction(self._tr("redo"), self)
+        self.act_redo.setShortcut(QKeySequence.StandardKey.Redo)
+        self.act_redo.triggered.connect(self._edit_redo)
+        self.act_cut = QAction(self._tr("cut"), self)
+        self.act_cut.setShortcut(QKeySequence.StandardKey.Cut)
+        self.act_cut.triggered.connect(lambda: self._edit_action("cut"))
+        self.act_copy = QAction(self._tr("copy"), self)
+        self.act_copy.setShortcut(QKeySequence.StandardKey.Copy)
+        self.act_copy.triggered.connect(lambda: self._edit_action("copy"))
+        self.act_paste = QAction(self._tr("paste"), self)
+        self.act_paste.setShortcut(QKeySequence.StandardKey.Paste)
+        self.act_paste.triggered.connect(lambda: self._edit_action("paste"))
+        for action in (self.act_undo, self.act_redo, self.act_cut, self.act_copy, self.act_paste):
+            self.edit_menu.addAction(action)
 
         self.run_menu = menu_bar.addMenu(
             self._tr("run")
@@ -540,6 +674,17 @@ class MainWindow(QMainWindow):
             self.act_settings
         )
 
+        self.title_bar = LocalForgeTitleBar(
+            self,
+            Path(__file__).resolve().parents[2] / "icons/app/logo.png",
+            [],
+            self.language_manager,
+        )
+        header_layout.addWidget(self.title_bar)
+        header_layout.addWidget(self.menu_bar)
+        self.setMenuWidget(header)
+        self.main_header = header
+
         self.main_toolbar = QToolBar(
             self._tr("toolbar_title"),
             self,
@@ -556,33 +701,18 @@ class MainWindow(QMainWindow):
             self.main_toolbar,
         )
 
-        self.main_toolbar.addAction(self.act_open_proj)
-        self.main_toolbar.addAction(self.act_save)
-        self.main_toolbar.addAction(self.act_run)
-        self.main_toolbar.addAction(self.act_settings)
-        self.main_toolbar.addSeparator()
-
         self.model_selector = ModelSelectorWidget(
             self.config_manager,
             self.server_manager,
             self.icon_manager,
             self,
+            language_manager=self.language_manager,
         )
-        self.main_toolbar.addWidget(
-            self.model_selector
+        self.addToolBar(
+            Qt.ToolBarArea.TopToolBarArea,
+            self.main_toolbar,
         )
-        self.main_toolbar.addSeparator()
-
-        self.ram_vram_lbl = QLabel(
-            "CPU: - | RAM: - | GPU: -",
-            self,
-        )
-        self.ram_vram_lbl.setObjectName(
-            "systemMonitorLabel"
-        )
-        self.main_toolbar.addWidget(
-            self.ram_vram_lbl
-        )
+        self.main_toolbar.addWidget(self.model_selector)
 
     # ---------------------------------------------------------
     # Status bar
@@ -594,20 +724,18 @@ class MainWindow(QMainWindow):
         self.py_ver_lbl = QLabel(
             f"Python {platform.python_version()}"
         )
-        self.gpu_lbl = QLabel(
-            self._tr("gpu_checking")
-        )
         self.model_conn_lbl = QLabel(
             self._tr("model_off")
         )
 
         self.py_ver_lbl.setObjectName("statusLabel")
-        self.gpu_lbl.setObjectName("statusLabel")
         self.model_conn_lbl.setObjectName("statusLabel")
 
         sb.addPermanentWidget(self.py_ver_lbl)
-        sb.addPermanentWidget(self.gpu_lbl)
         sb.addPermanentWidget(self.model_conn_lbl)
+        self.ram_vram_lbl = QLabel("CPU: - | RAM: - | GPU: -", self)
+        self.ram_vram_lbl.setObjectName("systemMonitorLabel")
+        sb.addPermanentWidget(self.ram_vram_lbl)
 
     # ---------------------------------------------------------
     # System monitor
@@ -666,17 +794,9 @@ class MainWindow(QMainWindow):
         self.ram_vram_lbl.setText(
             f"CPU: {cpu_txt} | "
             f"RAM: {stats.ram_used_gb}/{stats.ram_total_gb} GB | "
-            f"GPU: {gpu_util} ({gpu_temp}) | "
+            f"GPU: {stats.gpu_name} {gpu_util} ({gpu_temp}) | "
             f"VRAM: {vram_txt} | "
             f"Layers: {ngl_txt}"
-        )
-
-        self.gpu_lbl.setText(
-            self._tr(
-                "gpu_status",
-                name=stats.gpu_name,
-                temperature=gpu_temp,
-            )
         )
 
         if (
@@ -1112,9 +1232,7 @@ class MainWindow(QMainWindow):
     def _apply_theme(self, theme_name: str) -> None:
         app = QApplication.instance()
         if app is not None:
-            app.setStyleSheet(
-                self._modern_stylesheet(theme_name)
-            )
+            app.setStyleSheet(premium_stylesheet(theme_name))
 
     def _toggle_theme(self) -> None:
         current = self.config_manager.app_config.theme
@@ -1123,6 +1241,28 @@ class MainWindow(QMainWindow):
         self.config_manager.app_config.theme = new_theme
         self.config_manager.save_global()
         self._apply_theme(new_theme)
+
+    def _edit_target(self) -> QWidget | None:
+        focused = QApplication.focusWidget()
+        if focused is not None and any(
+            callable(getattr(focused, action, None))
+            for action in ("undo", "redo", "cut", "copy", "paste")
+        ):
+            return focused
+        current = self.editor_tabs.currentWidget()
+        return current if current is not None else focused
+
+    def _edit_action(self, action: str) -> None:
+        target = self._edit_target()
+        callback = getattr(target, action, None) if target is not None else None
+        if callable(callback):
+            callback()
+
+    def _edit_undo(self) -> None:
+        self._edit_action("undo")
+
+    def _edit_redo(self) -> None:
+        self._edit_action("redo")
 
     # ---------------------------------------------------------
     # Project management
@@ -1136,6 +1276,35 @@ class MainWindow(QMainWindow):
 
         if folder:
             self.open_project(Path(folder))
+
+    def _choose_file(self) -> None:
+        start_dir = str(self.project_manager.project_root or Path.home())
+        filename, _ = QFileDialog.getOpenFileName(
+            self, self._tr("open_file"), start_dir,
+        )
+        if filename:
+            self.editor_tabs.open_file(filename)
+            self.workspace_stack.setCurrentWidget(self.main_splitter)
+
+    def _create_file_from_welcome(self) -> None:
+        start_dir = str(self.project_manager.project_root or Path.home())
+        filename, _ = QFileDialog.getSaveFileName(
+            self, self._tr("new_file_title"), start_dir,
+        )
+        if not filename:
+            return
+        path = Path(filename)
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        self.editor_tabs.open_file(path)
+        self.workspace_stack.setCurrentWidget(self.main_splitter)
+
+    def _start_welcome_ai_task(self, prompt: str) -> None:
+        self.workspace_stack.setCurrentWidget(self.main_splitter)
+        self.right_tabs.setCurrentWidget(self.ai_chat)
+        self.ai_chat.prompt_input.setPlainText(prompt)
+        self.ai_chat._on_send()
 
     def open_project(self, path: Path) -> None:
         resolved = path.resolve()
@@ -1156,10 +1325,19 @@ class MainWindow(QMainWindow):
         self.config_manager.app_config.last_project_path = (
             str(resolved)
         )
+        recent = self.config_manager.app_config.recent_project_paths
+        self.config_manager.app_config.recent_project_paths = [
+            str(resolved),
+            *[item for item in recent if Path(item) != resolved],
+        ][:10]
         self.config_manager.save_global()
 
         self._current_project_name = resolved.name
         self._has_project = True
+        self.title_bar.set_project_name(resolved.name)
+        self.welcome.set_recent_projects(
+            self.config_manager.app_config.recent_project_paths
+        )
         self._retranslate_ui()
 
         self.statusBar().showMessage(
@@ -1169,6 +1347,9 @@ class MainWindow(QMainWindow):
         self.terminal.log_history(
             self._tr("project_open_log", path=str(resolved))
         )
+
+        if hasattr(self, "workspace_stack"):
+            self.workspace_stack.setCurrentWidget(self.main_splitter)
 
     # ---------------------------------------------------------
     # File operations
@@ -1361,15 +1542,9 @@ class MainWindow(QMainWindow):
 
     def _on_diff_accepted(self) -> None:
         self.ai_chat.approve_pending_plan()
-        self.right_tabs.setCurrentWidget(
-            self.ai_chat
-        )
 
     def _on_diff_rejected(self) -> None:
         self.ai_chat.reject_pending_plan()
-        self.right_tabs.setCurrentWidget(
-            self.ai_chat
-        )
 
     def _on_ai_plan_applied(self) -> None:
         self.editor_tabs.reload_open_files()
@@ -1478,3 +1653,95 @@ class MainWindow(QMainWindow):
         self.server_manager.stop_server()
 
         super().closeEvent(event)
+
+    def nativeEvent(self, event_type, message):  # noqa: N802 - Qt API
+        """Forward native edge hit tests so a frameless Windows window resizes normally."""
+        if sys.platform == "win32":
+            try:
+                import ctypes
+                from ctypes import wintypes
+
+                class MSG(ctypes.Structure):
+                    _fields_ = [
+                        ("hwnd", wintypes.HWND),
+                        ("message", wintypes.UINT),
+                        ("wParam", wintypes.WPARAM),
+                        ("lParam", wintypes.LPARAM),
+                        ("time", wintypes.DWORD),
+                        ("pt", wintypes.POINT),
+                    ]
+
+                native_message = ctypes.cast(
+                    int(message), ctypes.POINTER(MSG)
+                ).contents
+                if native_message.message == 0x0084:  # WM_NCHITTEST
+                    x = ctypes.c_short(
+                        native_message.lParam & 0xFFFF
+                    ).value
+                    y = ctypes.c_short(
+                        (native_message.lParam >> 16) & 0xFFFF
+                    ).value
+                    rect = wintypes.RECT()
+                    hwnd = int(self.winId())
+                    if ctypes.windll.user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                        dpi = ctypes.windll.user32.GetDpiForWindow(hwnd)
+                        metric = getattr(
+                            ctypes.windll.user32,
+                            "GetSystemMetricsForDpi",
+                            None,
+                        )
+                        border = (
+                            metric(32, dpi) + metric(92, dpi)
+                            if metric is not None
+                            else ctypes.windll.user32.GetSystemMetrics(32)
+                        )
+                        left = x < rect.left + border
+                        right = x >= rect.right - border
+                        top = y < rect.top + border
+                        bottom = y >= rect.bottom - border
+                        hit_tests = {
+                            (True, True): 13,   # HTTOPLEFT
+                            (False, True): 14,  # HTTOPRIGHT
+                        }
+                        if top and left:
+                            return True, 13
+                        if top and right:
+                            return True, 14
+                        if bottom and left:
+                            return True, 16
+                        if bottom and right:
+                            return True, 17
+                        if left:
+                            return True, 10
+                        if right:
+                            return True, 11
+                        if top:
+                            return True, 12
+                        if bottom:
+                            return True, 15
+            except (AttributeError, OSError, TypeError, ValueError):
+                pass
+
+        return super().nativeEvent(event_type, message)
+
+    def _on_activity_view(self, key: str) -> None:
+        self.activity_bar.set_active(key)
+        if key == "explorer":
+            self.left_tabs.setVisible(True)
+            self.left_tabs.setCurrentIndex(0)
+        elif key == "search":
+            self.left_tabs.setVisible(True)
+            self.left_tabs.setCurrentIndex(0)
+            self.file_explorer.search_input.setFocus()
+        elif key == "source_control":
+            self.right_tabs.setVisible(True)
+            self.right_tabs.setCurrentWidget(self.diff_viewer)
+        elif key == "extensions":
+            self.left_tabs.setVisible(True)
+            self.left_tabs.setCurrentIndex(1)
+        elif key == "ai":
+            self.right_tabs.setVisible(True)
+            self.right_tabs.setCurrentWidget(self.ai_chat)
+            self.ai_chat.prompt_input.setFocus()
+        elif key == "settings":
+            self._open_settings()

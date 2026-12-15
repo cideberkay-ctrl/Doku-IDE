@@ -1,4 +1,3 @@
-
 """Toolbar GGUF model selector with Hugging Face downloads."""
 
 from __future__ import annotations
@@ -13,11 +12,13 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QFileDialog,
+    QSizePolicy,
     QWidget,
 )
 
 from localforge.core.config import ConfigManager
 from localforge.core.icon_manager import IconManager
+from localforge.core.language_manager import LanguageManager
 from localforge.core.llama_engine import (
     LlamaServerManager,
     check_cuda_support,
@@ -46,17 +47,22 @@ class ModelSelectorWidget(QWidget):
         server_manager: LlamaServerManager,
         icon_manager: IconManager,
         parent: QWidget | None = None,
+        language_manager: LanguageManager | None = None,
     ) -> None:
         super().__init__(parent)
 
         self.config_manager = config_manager
         self.server_manager = server_manager
         self.icon_manager = icon_manager
+        self.language_manager = language_manager
 
         self.scanner = ModelScanner()
         self._models: list[GGUFModelInfo] = []
 
         self._build_ui()
+        if self.language_manager is not None:
+            self.language_manager.language_changed.connect(self._retranslate)
+        self._retranslate()
 
         self.server_manager.status_changed.connect(
             self._on_server_status
@@ -72,45 +78,46 @@ class ModelSelectorWidget(QWidget):
 
         self.combo = QComboBox(self)
         self.combo.setMinimumWidth(240)
-
+        self.combo.setMaximumWidth(360)
+        self.combo.setMinimumContentsLength(18)
         self.combo.setSizeAdjustPolicy(
-            QComboBox.SizeAdjustPolicy.AdjustToContents
+            QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
 
-        self.btn_refresh = QPushButton("Yenile", self)
-        self.btn_refresh.setToolTip(
-            "GGUF model klasörünü yeniden tara"
-        )
+        self.btn_refresh = QPushButton("Refresh", self)
+        self.btn_refresh.setToolTip("Rescan the GGUF model directory")
 
-        self.btn_huggingface = QPushButton(
-            "Model İndir",
-            self,
-        )
-        self.btn_huggingface.setToolTip(
-            "Hugging Face üzerinden GGUF model ara ve indir"
-        )
+        self.btn_huggingface = QPushButton("Download Model", self)
+        self.btn_huggingface.setToolTip("Search and download GGUF models from Hugging Face")
 
-        self.btn_load = QPushButton("Yükle", self)
+        self.btn_load = QPushButton("Load", self)
         self.btn_load.setObjectName("primaryBtn")
 
-        self.btn_stop = QPushButton("Durdur", self)
+        self.btn_stop = QPushButton("Stop", self)
         self.btn_stop.setObjectName("dangerBtn")
         self.btn_stop.setEnabled(False)
 
-        self.status_lbl = QLabel("Model: Kapalı", self)
+        self.status_lbl = QLabel("Model: Offline", self)
+        self.status_lbl.setMaximumWidth(150)
         self.status_lbl.setStyleSheet(
             "color: #a6adc8;"
         )
 
-        layout.addWidget(
-            QLabel("GGUF Model:", self)
-        )
+        self.gguf_label = QLabel("GGUF Model:", self)
+        layout.addWidget(self.gguf_label)
         layout.addWidget(self.combo)
         layout.addWidget(self.btn_refresh)
         layout.addWidget(self.btn_huggingface)
         layout.addWidget(self.btn_load)
         layout.addWidget(self.btn_stop)
         layout.addWidget(self.status_lbl)
+
+        self.setSizePolicy(
+            QSizePolicy.Policy.Preferred,
+            QSizePolicy.Policy.Fixed,
+        )
+        self.setMinimumWidth(self.sizeHint().width())
+        self.setMaximumHeight(36)
 
         self.btn_refresh.clicked.connect(
             self.refresh_models
@@ -146,7 +153,7 @@ class ModelSelectorWidget(QWidget):
 
         if not self._models:
             self.combo.addItem(
-                "Model bulunamadı (Model İndir veya Ayarlar)",
+                self._tr("model_not_found"),
                 "",
             )
 
@@ -207,7 +214,7 @@ class ModelSelectorWidget(QWidget):
         if models_dir is None:
             selected = QFileDialog.getExistingDirectory(
                 self,
-                "GGUF Modellerinin Kaydedileceği Klasör",
+                self._tr("model_folder_title"),
                 str(Path.home()),
             )
 
@@ -235,6 +242,7 @@ class ModelSelectorWidget(QWidget):
         dialog = HuggingFaceModelDialog(
             models_dir=models_dir,
             parent=self,
+            language_manager=self.language_manager,
         )
 
         dialog.exec()
@@ -256,7 +264,7 @@ class ModelSelectorWidget(QWidget):
                     break
 
             self.status_lbl.setText(
-                "Model indirildi; yüklemeye hazır."
+                self._tr("model_download_ready")
             )
 
     def _on_load_clicked(self) -> None:
@@ -311,14 +319,14 @@ class ModelSelectorWidget(QWidget):
                     and stats.vram_total_gb > 0
                 ):
                     self.status_lbl.setText(
-                        "Uyarı: CUDA DLL bulunamadı (CPU modu)"
+                        self._tr("cuda_warning")
                     )
 
             except Exception as exc:
                 QMessageBox.warning(
                     self,
-                    "Donanım Kontrolü",
-                    f"Donanım önerisi alınamadı: {exc}",
+                    self._tr("hardware_check"),
+                    self._tr("hardware_check_error", error=str(exc)),
                 )
 
         self.server_manager.start_model(
@@ -363,3 +371,18 @@ class ModelSelectorWidget(QWidget):
             )
             self.btn_stop.setEnabled(False)
             self.btn_load.setEnabled(bool(self._models))
+
+    def _tr(self, key: str, **values) -> str:
+        return self.language_manager.tr(key, **values) if self.language_manager is not None else key.replace("_", " ").title()
+
+    def _retranslate(self, *_args) -> None:
+        if not hasattr(self, "btn_refresh"):
+            return
+        self.btn_refresh.setText(self._tr("refresh"))
+        self.btn_refresh.setToolTip(self._tr("rescan_models"))
+        self.btn_huggingface.setText(self._tr("download_model"))
+        self.btn_huggingface.setToolTip(self._tr("browse_huggingface"))
+        self.btn_load.setText(self._tr("load"))
+        self.btn_stop.setText(self._tr("stop"))
+        self.gguf_label.setText(self._tr("gguf_model"))
+        self.refresh_models()

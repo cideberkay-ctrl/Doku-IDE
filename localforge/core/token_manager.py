@@ -24,8 +24,17 @@ class TokenUsageSnapshot:
     exact: bool = False
     compression_active: bool = False
 
-    def format_monitor_text(self) -> str:
-        mode = "" if self.exact else " (Tahmini)"
+    def format_monitor_text(self, language: str = "en") -> str:
+        if language.lower().startswith("tr"):
+            mode = "" if self.exact else " (Tahmini)"
+            comp = "Açık" if self.compression_active else "Kapalı"
+            return (
+                f"TOKEN KULLANIMI{mode} | Girdi: {self.input_tokens:,} | "
+                f"Çıktı: {self.output_tokens:,} | Bağlam: "
+                f"{self.input_tokens + self.output_tokens:,} / {self.max_context:,} | "
+                f"Sıkıştırma: {comp}"
+            )
+        mode = "" if self.exact else " (Estimated)"
         comp = "Active" if self.compression_active else "Off"
         total = self.input_tokens + self.output_tokens
         return (

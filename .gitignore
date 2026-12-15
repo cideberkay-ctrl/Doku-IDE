@@ -221,3 +221,13 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# LocalForge IDE local artifacts
+.vscode/
+.localforge/
+*.bak
+*.task.bak
+*.json.corrupt
+config/settings.json
+config/settings.json.bak
+gitlocalforge/

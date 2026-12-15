@@ -13,7 +13,7 @@ from localforge.core.project_manager import ProjectManager
 from localforge.core.security import resolve_safe_path
 
 
-ActionType = Literal["create_folder", "create_file", "edit_file", "delete_file"]
+ActionType = Literal["create_folder", "create_file", "edit_file", "delete_file", "move_file"]
 
 
 @dataclass
@@ -24,6 +24,8 @@ class PlannedAction:
     path: str
     description: str = ""
     content: str = ""
+    destination: str = ""
+    overwrite: bool = False
 
 
 @dataclass
@@ -69,13 +71,19 @@ Bunun yerine, önce kullanıcıya ne yapacağını kısaca açıkla ve ardından
       "action": "delete_file",
       "path": "eski_dosya.py",
       "description": "Gereksiz dosya silinir"
+        },
+        {
+            "action": "move_file",
+            "path": "eski_ad.py",
+            "destination": "yeni_ad.py",
+            "description": "Dosya yeniden adlandırılır"
     }
   ]
 }
 ```
 
 KURALLAR:
-1. `action` sadece şu değerlerden biri olabilir: `create_folder`, `create_file`, `edit_file`, `delete_file`.
+    1. `action` sadece şu değerlerden biri olabilir: `create_folder`, `create_file`, `edit_file`, `delete_file`, `move_file`.
 2. Tüm `path` değerleri proje köküne göre göreceli (relative) olmalıdır. Proje dışına çıkan yollar yasaktır.
 3. `create_file` ve `edit_file` için `content` alanında dosyanın tam ve çalışır içeriğini ver.
 4. Kullanıcı sadece soru soruyorsa (örneğin mimari analizi veya kod açıklaması), `localforge-plan` bloğu üretmeden doğrudan yanıt ver.
@@ -101,13 +109,15 @@ def extract_change_plan(ai_text: str) -> ChangePlan | None:
     for item in data.get("actions", []):
         act = item.get("action", "")
         path = str(item.get("path", "")).strip()
-        if act in ("create_folder", "create_file", "edit_file", "delete_file") and path:
+        if act in ("create_folder", "create_file", "edit_file", "delete_file", "move_file") and path:
             actions.append(
                 PlannedAction(
                     action=act,
                     path=path,
                     description=str(item.get("description", "")),
                     content=str(item.get("content", "")),
+                    destination=str(item.get("destination", "")).strip(),
+                    overwrite=item.get("overwrite", False) is True,
                 )
             )
     if not actions:

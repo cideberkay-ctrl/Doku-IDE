@@ -245,6 +245,24 @@ class IDEBridge:
                 ),
             ),
 
+            "move_file": ToolSpec(
+                name="move_file",
+                description=(
+                    "Kullanıcı onayıyla proje içindeki bir dosyayı yeniden adlandırır veya taşır."
+                ),
+                requires_approval=True,
+                handler=self._move_file,
+                parameters=self._object_schema(
+                    {
+                        "path": string_path,
+                        "destination": self._string_property(
+                            "Yeni, proje köküne göreli hedef yolu."
+                        ),
+                    },
+                    ["path", "destination"],
+                ),
+            ),
+
             "create_folder": ToolSpec(
                 name="create_folder",
                 description=(
@@ -407,6 +425,21 @@ class IDEBridge:
 
         return self.file_tools.create_folder(
             path,
+            approved=approved,
+        )
+
+    def _move_file(
+        self,
+        args: dict[str, Any],
+        approved: bool,
+    ) -> ToolResult:
+        path = args.get("path")
+        destination = args.get("destination")
+        if not isinstance(path, str) or not isinstance(destination, str):
+            return ToolResult(False, "path ve destination metin olmalıdır.")
+        return self.file_tools.move_file(
+            path,
+            destination,
             approved=approved,
         )
 
@@ -574,6 +607,77 @@ class IDEBridge:
     # Tool execution
     # ---------------------------------------------------------
 
+    def validate_tool_call(
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+    ) -> ToolResult:
+        """Validate a proposed tool call without executing or approving it."""
+        if not isinstance(name, str):
+            return ToolResult(False, "Araç adı geçersiz.")
+        spec = self._registry.get(name)
+        if spec is None:
+            return ToolResult(False, f"Bilinmeyen IDE aracı: {name}")
+        if args is None:
+            args = {}
+        if not isinstance(args, dict):
+            return ToolResult(False, "Araç argümanları JSON nesnesi olmalıdır.")
+
+        properties = spec.parameters.get("properties", {})
+        unexpected = set(args) - set(properties)
+        if unexpected:
+            return ToolResult(
+                False,
+                "Beklenmeyen araç parametreleri: "
+                + ", ".join(sorted(str(item) for item in unexpected)),
+            )
+        missing = [key for key in spec.parameters.get("required", []) if key not in args]
+        if missing:
+            return ToolResult(False, "Eksik araç parametreleri: " + ", ".join(missing))
+
+        for key, value in args.items():
+            expected = properties.get(key, {}).get("type")
+            valid = (
+                isinstance(value, str) if expected == "string"
+                else isinstance(value, bool) if expected == "boolean"
+                else isinstance(value, int) and not isinstance(value, bool) if expected == "integer"
+                else True
+            )
+            if not valid:
+                return ToolResult(False, f"{key} parametresinin türü geçersiz.")
+
+        if name in self.file_tools.MUTATING_ACTIONS:
+            path = args.get("path")
+            if not isinstance(path, str):
+                return ToolResult(False, "path metin olmalıdır.")
+            try:
+                target = self.file_tools._safe_path(path)
+                if target == self.file_tools._project_root():
+                    return ToolResult(False, "Proje kökü hedef olarak kullanılamaz.")
+                if name in {"create_file", "edit_file"} and not isinstance(args.get("content"), str):
+                    return ToolResult(False, "content metin olmalıdır.")
+                if name == "create_file" and target.exists() and not args.get("overwrite", False):
+                    return ToolResult(False, f"Dosya zaten mevcut: {path}")
+                if name == "edit_file" and (not target.is_file()):
+                    return ToolResult(False, f"Düzenlenecek dosya bulunamadı: {path}")
+                if name == "delete_file" and not target.exists():
+                    return ToolResult(False, f"Silinecek öğe bulunamadı: {path}")
+                if name == "create_folder" and target.exists() and not target.is_dir():
+                    return ToolResult(False, f"Aynı konumda bir dosya mevcut: {path}")
+                if name == "move_file":
+                    destination = args.get("destination")
+                    if not isinstance(destination, str):
+                        return ToolResult(False, "destination metin olmalıdır.")
+                    moved_to = self.file_tools._safe_path(destination)
+                    if not target.is_file():
+                        return ToolResult(False, f"Taşınacak dosya bulunamadı: {path}")
+                    if moved_to == self.file_tools._project_root() or moved_to.exists():
+                        return ToolResult(False, f"Hedef kullanılamıyor: {destination}")
+            except Exception as exc:
+                return ToolResult(False, str(exc))
+
+        return ToolResult(True, "Araç çağrısı doğrulandı.")
+
     def execute_tool(
         self,
         name: str,
@@ -594,50 +698,14 @@ class IDEBridge:
             )
 
         spec = self._registry.get(name)
-
+        validation = self.validate_tool_call(name, args)
+        if not validation.ok:
+            return validation
         if spec is None:
-            return ToolResult(
-                False,
-                f"Bilinmeyen IDE aracı: {name}",
-            )
+            return validation
 
         if args is None:
             args = {}
-
-        if not isinstance(args, dict):
-            return ToolResult(
-                False,
-                "Araç argümanları JSON nesnesi olmalıdır.",
-            )
-
-        # Validate allowed parameters using the registered schema.
-        properties = spec.parameters.get("properties", {})
-        allowed_arguments = set(properties.keys())
-
-        unexpected_arguments = set(args.keys()) - allowed_arguments
-
-        if unexpected_arguments:
-            return ToolResult(
-                False,
-                "Beklenmeyen araç parametreleri: "
-                + ", ".join(sorted(str(x) for x in unexpected_arguments)),
-            )
-
-        # Validate required parameters.
-        required_arguments = spec.parameters.get("required", [])
-
-        missing_arguments = [
-            parameter
-            for parameter in required_arguments
-            if parameter not in args
-        ]
-
-        if missing_arguments:
-            return ToolResult(
-                False,
-                "Eksik araç parametreleri: "
-                + ", ".join(missing_arguments),
-            )
 
         # Create a separate argument dictionary so that callers cannot
         # modify the original dictionary during execution.
@@ -669,3 +737,26 @@ class IDEBridge:
                 False,
                 f"'{name}' aracı çalıştırılırken hata oluştu: {exc}",
             )
+
+    def execute_approved_tool(
+        self,
+        name: str,
+        args: dict[str, Any] | None = None,
+    ) -> ToolResult:
+        """Execute a mutation explicitly approved by a review UI control.
+
+        This method is for trusted application code only. It never accepts
+        an approval flag from the model and repeats validation immediately
+        before dispatching through the existing registered handler.
+        """
+        validation = self.validate_tool_call(name, args)
+        if not validation.ok:
+            return validation
+        spec = self._registry.get(name)
+        if spec is None or not spec.requires_approval:
+            return ToolResult(False, "Yalnızca onay gerektiren işlemler bu yolla çalıştırılabilir.")
+        safe_args = dict(args or {})
+        try:
+            return spec.handler(safe_args, True)
+        except Exception as exc:
+            return ToolResult(False, f"'{name}' aracı çalıştırılırken hata oluştu: {exc}")

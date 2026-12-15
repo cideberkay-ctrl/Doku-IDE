@@ -1,4 +1,3 @@
-
 """Global and project-based configuration management for LocalForge IDE."""
 
 from __future__ import annotations
@@ -86,20 +85,20 @@ def _safe_int_list(
 
 
 def normalize_language(language: str) -> str:
-    """Normalize a language code to a supported LocalForge language."""
+    """Normalize a language code to one of LocalForge's two languages."""
 
     if not isinstance(language, str):
-        return "tr"
+        return "en"
 
     normalized = language.strip().lower().replace("_", "-")
-
-    if normalized.startswith("en"):
-        return "en"
 
     if normalized.startswith("tr"):
         return "tr"
 
-    return "tr"
+    if normalized.startswith("en"):
+        return "en"
+
+    return "en"
 
 
 # =========================================================
@@ -234,14 +233,15 @@ class AppConfig:
 
     theme: str = "dark"
 
-    # Interface language: "tr" or "en".
-    language: str = "tr"
+    # Interface language: "en" or "tr". English is the new-install default.
+    language: str = "en"
 
     font_family: str = "Consolas"
     font_size: int = 11
     tab_width: int = 4
 
     last_project_path: str = ""
+    recent_project_paths: list[str] = field(default_factory=list)
 
     save_data_enabled: bool = True
 
@@ -315,6 +315,9 @@ class AppConfig:
                 data.get("last_project_path"),
                 defaults.last_project_path,
             ),
+            recent_project_paths=_safe_string_list(
+                data.get("recent_project_paths")
+            )[:10],
             save_data_enabled=_safe_bool(
                 data.get("save_data_enabled"),
                 defaults.save_data_enabled,

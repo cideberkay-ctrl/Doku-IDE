@@ -8,6 +8,7 @@ from pathlib import Path
 from PySide6.QtCore import QRect, QRegularExpression, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 from PySide6.QtWidgets import QMessageBox, QPlainTextEdit, QTabWidget, QTextEdit, QWidget
+from localforge.core.language_manager import LanguageManager
 
 
 class PythonHighlighter(QSyntaxHighlighter):
@@ -179,8 +180,11 @@ class EditorTabWidget(QTabWidget):
 
     active_file_changed = Signal(str)
 
-    def __init__(self, parent=None) -> None:
+    def __init__(self, parent=None, language_manager: LanguageManager | None = None) -> None:
         super().__init__(parent)
+        self.language_manager = language_manager
+        if self.language_manager is not None:
+            self.language_manager.language_changed.connect(lambda _lang: None)
         self.setTabsClosable(True)
         self.setMovable(True)
         self.tabCloseRequested.connect(self._close_tab)
@@ -197,7 +201,7 @@ class EditorTabWidget(QTabWidget):
         try:
             content = p.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            QMessageBox.critical(self, "Dosya Açılamadı", str(exc))
+            QMessageBox.critical(self, self._tr("file_open_error"), str(exc))
             return
 
         editor = CodeEditor(file_path=p, parent=self)
@@ -216,7 +220,7 @@ class EditorTabWidget(QTabWidget):
             editor.is_dirty = False
             return True
         except OSError as exc:
-            QMessageBox.critical(self, "Kaydetme Hatası", str(exc))
+            QMessageBox.critical(self, self._tr("save_error"), str(exc))
             return False
 
     def current_file_path(self) -> Path | None:
@@ -238,8 +242,8 @@ class EditorTabWidget(QTabWidget):
         if isinstance(ed, CodeEditor) and ed.is_dirty:
             reply = QMessageBox.question(
                 self,
-                "Kaydedilmemiş Değişiklikler",
-                f"'{ed.file_path.name if ed.file_path else 'Dosya'}' kaydedilsin mi?",
+                self._tr("unsaved_changes"),
+                self._tr("save_file_question", name=(ed.file_path.name if ed.file_path else self._tr("file_name_placeholder"))),
                 QMessageBox.StandardButton.Yes
                 | QMessageBox.StandardButton.No
                 | QMessageBox.StandardButton.Cancel,
@@ -257,3 +261,6 @@ class EditorTabWidget(QTabWidget):
             self.active_file_changed.emit(str(ed.file_path))
         else:
             self.active_file_changed.emit("")
+
+    def _tr(self, key: str, **values) -> str:
+        return self.language_manager.tr(key, **values) if self.language_manager is not None else key.replace("_", " ").title()

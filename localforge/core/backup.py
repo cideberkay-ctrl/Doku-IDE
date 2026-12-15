@@ -16,6 +16,7 @@ class BackupEntry:
     relative_path: str
     existed_before: bool
     backup_file: str | None  # relative to .localforge/backups/<batch_id>/
+    is_directory: bool = False
 
 
 class BackupManager:
@@ -63,6 +64,16 @@ class BackupManager:
                         "relative_path": rel,
                         "existed_before": True,
                         "backup_file": rel,
+                        "is_directory": False,
+                    }
+                )
+            elif resolved.exists() and resolved.is_dir():
+                entries.append(
+                    {
+                        "relative_path": rel,
+                        "existed_before": True,
+                        "backup_file": None,
+                        "is_directory": True,
                     }
                 )
             else:
@@ -71,6 +82,7 @@ class BackupManager:
                         "relative_path": rel,
                         "existed_before": False,
                         "backup_file": None,
+                        "is_directory": False,
                     }
                 )
 
@@ -109,13 +121,50 @@ class BackupManager:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(src, target)
                     restored_count += 1
+            elif entry["existed_before"] and entry.get("is_directory"):
+                target.mkdir(parents=True, exist_ok=True)
+                restored_count += 1
             else:
                 if target.exists() and target.is_file():
                     target.unlink()
                     restored_count += 1
+                elif target.exists() and target.is_dir():
+                    try:
+                        target.rmdir()
+                        restored_count += 1
+                    except OSError:
+                        # Never recursively remove user data during undo.
+                        pass
 
         self._save_history(history)
         return True, f"Son işlem geri alındı ({restored_count} dosya geri yüklendi)."
 
     def has_undo(self) -> bool:
         return len(self._load_history()) > 0
+
+    def backup_file(self, file_path: Path) -> Path | None:
+        """Back up one existing project file and add it to undo history.
+
+        Returns the absolute backup file path, or ``None`` when the source
+        file does not exist. The source is never modified.
+        """
+        resolved = Path(file_path).expanduser().resolve()
+
+        if not resolved.exists():
+            return None
+
+        if not resolved.is_file():
+            raise ValueError("Yedeklenecek hedef normal bir dosya değil.")
+
+        try:
+            rel = resolved.relative_to(self.project_root).as_posix()
+        except ValueError as exc:
+            raise ValueError("Yedekleme hedefi proje klasörü dışında.") from exc
+
+        batch_id = self.create_batch(f"Dosya yedeği: {rel}", [resolved])
+        backup_path = self.backups_dir / batch_id / Path(rel)
+
+        if not backup_path.is_file():
+            return None
+
+        return backup_path.resolve()

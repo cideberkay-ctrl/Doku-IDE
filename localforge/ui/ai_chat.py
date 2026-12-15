@@ -1,15 +1,13 @@
-
 """Right Panel: Streaming AI Chat Assistant with Agent and ChangePlan support."""
 
 from __future__ import annotations
 
-import html
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Signal
-from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QCheckBox,
     QHBoxLayout,
@@ -17,7 +15,6 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPlainTextEdit,
     QPushButton,
-    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -27,7 +24,6 @@ from localforge.ai.planner import (
     ChangePlan,
     PlannedAction,
     SYSTEM_PROMPT,
-    apply_change_plan,
     extract_change_plan,
 )
 from localforge.ai.tools import AIToolRegistry
@@ -45,6 +41,8 @@ from localforge.core.token_manager import (
     compress_conversation,
     count_tokens,
 )
+from localforge.core.language_manager import LanguageManager
+from localforge.ui.markdown_chat_view import MarkdownChatView
 
 
 class AIChatPanel(QWidget):
@@ -58,6 +56,7 @@ class AIChatPanel(QWidget):
     plan_proposed = Signal(object, list)
     thinker_updated = Signal(str)
     task_logged = Signal(str)
+    action_preview_requested = Signal(int)
 
     def __init__(
         self,
@@ -67,6 +66,7 @@ class AIChatPanel(QWidget):
         server_manager: LlamaServerManager | None = None,
         icon_manager: IconManager | None = None,
         ide_bridge=None,
+        language_manager: LanguageManager | None = None,
     ) -> None:
         super().__init__(parent)
 
@@ -75,12 +75,18 @@ class AIChatPanel(QWidget):
         self.server_manager = server_manager
         self.icon_manager = icon_manager
         self.ide_bridge = ide_bridge
+        self.language_manager = language_manager
 
         self.thinker = CustomThinker()
 
         self.project_config: ProjectConfig | None = None
         self.backup_manager: BackupManager | None = None
         self.pending_plan: ChangePlan | None = None
+        self._pending_native_calls: list[dict[str, Any]] = []
+        self._pending_native_results: dict[str, tuple[bool, str, Any]] = {}
+        self._pending_native_action_ids: dict[int, str] = {}
+        self._review_action_states: list[str] = []
+        self._tool_result_status: dict[str, tuple[bool, str]] = {}
 
         self.worker: AIWorker | None = None
 
@@ -88,6 +94,7 @@ class AIChatPanel(QWidget):
         self.history_logger = None
 
         self._stream_started = False
+        self._stream_buffer = ""
         self._last_messages: list[dict[str, Any]] = []
         self._tool_rounds = 0
 
@@ -110,6 +117,9 @@ class AIChatPanel(QWidget):
             )
 
         self._build_ui()
+        if self.language_manager is not None:
+            self.language_manager.language_changed.connect(self._retranslate)
+        self._retranslate()
 
     # ---------------------------------------------------------
     # UI
@@ -120,9 +130,9 @@ class AIChatPanel(QWidget):
         layout.setContentsMargins(6, 6, 6, 6)
         layout.setSpacing(6)
 
-        header = QLabel("YAPAY ZEKA ASİSTANI (llama-server)")
-        header.setObjectName("panelHeader")
-        layout.addWidget(header)
+        self.header = QLabel("YAPAY ZEKA ASİSTANI (llama-server)")
+        self.header.setObjectName("panelHeader")
+        layout.addWidget(self.header)
 
         self.status_label = QLabel("Hazır | Token: 0")
         layout.addWidget(self.status_label)
@@ -133,8 +143,11 @@ class AIChatPanel(QWidget):
         self.chk_thinker.setChecked(True)
         layout.addWidget(self.chk_thinker)
 
-        self.chat_view = QTextEdit()
-        self.chat_view.setReadOnly(True)
+        self.chat_view = MarkdownChatView(
+            self,
+            language_manager=self.language_manager,
+        )
+        self.chat_view.link_activated.connect(self._on_action_card_link)
         layout.addWidget(self.chat_view, 2)
 
         util_row = QHBoxLayout()
@@ -186,45 +199,182 @@ class AIChatPanel(QWidget):
         role: str,
         content: str,
     ) -> None:
-        """Append plain-text content with a formatted role label."""
+        visible = self._visible_message(content) if role == "AI" else content
+        if visible:
+            self.chat_view.append_message(role, visible)
 
-        cursor = self.chat_view.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-
-        cursor.insertHtml(
-            f"<b>{html.escape(role)}:</b> "
+    def _visible_message(self, content: str) -> str:
+        return self._sanitize_unverified_file_claims(
+            self._visible_ai_text(content)
         )
-        cursor.insertText(str(content))
-        cursor.insertHtml("<br>")
 
-        self.chat_view.setTextCursor(cursor)
-        self.chat_view.ensureCursorVisible()
+    def _sanitize_unverified_file_claims(self, content: str) -> str:
+        """Hide success claims unless a matching tool result verified them."""
+        success_terms = (
+            r"successfully|created|edited|updated|saved|written|generated|"
+            r"deleted|moved|renamed|başarıyla|oluşturuldu|düzenlendi|"
+            r"güncellendi|kaydedildi|yazıldı|silindi|taşındı|yeniden adlandırıldı"
+        )
+        success_pattern = re.compile(success_terms, re.IGNORECASE)
+        file_path_pattern = re.compile(
+            r"(?<![\w])(?:[\w.-]+[\\/])*[\w.-]+\.[A-Za-z0-9_-]{1,10}"
+        )
+        visible_lines: list[str] = []
+        for line in content.splitlines():
+            if not success_pattern.search(line):
+                visible_lines.append(line)
+                continue
+
+            claimed_paths = file_path_pattern.findall(line)
+            if not claimed_paths:
+                visible_lines.append(self._tr("unverified_file_claim"))
+                continue
+
+            verified_messages: list[str] = []
+            failed_message = ""
+            for claimed_path in claimed_paths:
+                normalized = claimed_path.replace("\\", "/").casefold()
+                match = next(
+                    (
+                        (path, status)
+                        for path, status in self._tool_result_status.items()
+                        if normalized == path.replace("\\", "/").casefold()
+                        or normalized.endswith(
+                            "/" + path.replace("\\", "/").casefold()
+                        )
+                    ),
+                    None,
+                )
+                if match is None:
+                    failed_message = self._tr("unverified_file_claim")
+                    break
+                _, (ok, result_message) = match
+                if not ok:
+                    failed_message = result_message
+                    break
+                verified_messages.append(result_message)
+
+            if failed_message:
+                visible_lines.append(failed_message)
+            elif verified_messages:
+                visible_lines.append(line)
+            else:
+                visible_lines.append(self._tr("unverified_file_claim"))
+
+        return "\n".join(visible_lines).strip()
 
     def _append_note(self, content: str) -> None:
-        """Append an informational message without interpreting it as HTML."""
-
-        cursor = self.chat_view.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
-
-        cursor.insertHtml("<i>")
-        cursor.insertText(str(content))
-        cursor.insertHtml("</i><br>")
-
-        self.chat_view.setTextCursor(cursor)
-        self.chat_view.ensureCursorVisible()
+        self.chat_view.append_note(content)
 
     def _append_error(self, content: str) -> None:
-        cursor = self.chat_view.textCursor()
-        cursor.movePosition(QTextCursor.MoveOperation.End)
+        self.chat_view.append_error(content)
 
-        cursor.insertHtml(
-            "<b style='color:#f38ba8;'>Hata:</b> "
+    @staticmethod
+    def _visible_ai_text(content: str) -> str:
+        """Hide plan and legacy action payloads from user-facing chat."""
+        plan_marker = "```localforge-plan"
+        lower_content = content.lower()
+        marker_start = lower_content.find(plan_marker)
+        plan_end = (
+            lower_content.find("```", marker_start + len(plan_marker))
+            if marker_start >= 0
+            else -1
         )
-        cursor.insertText(str(content))
-        cursor.insertHtml("<br>")
+        visible = re.sub(
+            r"```localforge-plan\b[\s\S]*?(?:```|$)",
+            "",
+            content,
+            flags=re.IGNORECASE,
+        )
+        if marker_start >= 0 and plan_end < 0:
+            visible = visible[:marker_start]
 
-        self.chat_view.setTextCursor(cursor)
-        self.chat_view.ensureCursorVisible()
+        # While streaming, withhold a trailing prefix that could become a plan
+        # fence on the next token rather than briefly displaying protocol text.
+        lower_visible = visible.lower()
+        for marker in (plan_marker,):
+            for length in range(min(len(marker) - 1, len(lower_visible)), 0, -1):
+                if lower_visible.endswith(marker[:length]):
+                    visible = visible[:-length]
+                    break
+
+        decoder = json.JSONDecoder()
+        cursor = 0
+        spans: list[tuple[int, int]] = []
+        while cursor < len(visible):
+            start = visible.find("{", cursor)
+            if start < 0:
+                break
+            try:
+                parsed, end = decoder.raw_decode(visible[start:])
+            except json.JSONDecodeError:
+                fragment = visible[start:]
+                if (
+                    '"action"' in fragment.lower()
+                    and any(
+                        f'"{action}"' in fragment.lower()
+                        for action in AIToolRegistry.ALLOWED_ACTIONS
+                    )
+                ):
+                    visible = visible[:start]
+                    break
+                cursor = start + 1
+                continue
+            if (
+                isinstance(parsed, dict)
+                and parsed.get("action") in AIToolRegistry.ALLOWED_ACTIONS
+            ):
+                spans.append((start, start + end))
+                cursor = start + end
+            else:
+                cursor = start + 1
+        for start, end in reversed(spans):
+            visible = visible[:start] + visible[end:]
+        return visible.strip()
+
+    @staticmethod
+    def _tool_args_for_action(action: PlannedAction) -> dict[str, Any]:
+        args: dict[str, Any] = {"path": action.path}
+        if action.action in {"create_file", "edit_file"}:
+            args["content"] = action.content
+        if action.action == "create_file":
+            args["overwrite"] = action.overwrite
+        if action.action == "move_file":
+            args["destination"] = action.destination
+        return args
+
+    @staticmethod
+    def _diff_counts(old_text: str, new_text: str) -> tuple[int, int]:
+        import difflib
+        additions = deletions = 0
+        for line in difflib.ndiff(old_text.splitlines(), new_text.splitlines()):
+            if line.startswith("+ "):
+                additions += 1
+            elif line.startswith("- "):
+                deletions += 1
+        return additions, deletions
+
+    def _on_action_card_link(self, url: str) -> None:
+        prefix = "localforge-action:"
+        if not url.startswith(prefix) or self.pending_plan is None:
+            return
+        command = url[len(prefix):]
+        if command == "approve-all":
+            self.approve_pending_plan()
+        elif command == "reject-all":
+            self.reject_pending_plan()
+        else:
+            parts = command.split(":", 1)
+            if len(parts) != 2 or not parts[1].isdigit():
+                return
+            operation, index_text = parts
+            index = int(index_text)
+            if operation == "preview":
+                self.action_preview_requested.emit(index)
+            elif operation == "approve":
+                self.approve_pending_action(index)
+            elif operation == "reject":
+                self.reject_pending_action(index)
 
     # ---------------------------------------------------------
     # Project and history
@@ -389,29 +539,29 @@ class AIChatPanel(QWidget):
         content = arguments.get("content")
 
         message = (
-            "Yapay zekâ bir dosya sistemi işlemi gerçekleştirmek istiyor.\n\n"
-            f"İşlem: {tool_name}\n"
-            f"Yol: {path}\n"
+            self._tr("ai_approval_intro") + "\n\n"
+            f"{self._tr('ai_action_label')}: {tool_name}\n"
+            f"{self._tr('ai_path_label')}: {path}\n"
         )
 
         if isinstance(content, str) and content:
             preview = content[:1200]
 
             message += (
-                "\nİçerik önizlemesi:\n"
+                "\n" + self._tr("ai_content_preview") + "\n"
                 "--------------------\n"
                 f"{preview}\n"
                 "--------------------\n"
             )
 
             if len(content) > len(preview):
-                message += "\nİçeriğin devamı kısaltılmıştır.\n"
+                message += "\n" + self._tr("ai_preview_truncated") + "\n"
 
-        message += "\nBu işlemi onaylıyor musunuz?"
+            message += "\n" + self._tr("ai_approval_question")
 
         result = QMessageBox.question(
             self,
-            "LocalForge - AI İşlem Onayı",
+            self._tr("ai_approval_title"),
             message,
             QMessageBox.StandardButton.Yes
             | QMessageBox.StandardButton.No,
@@ -534,6 +684,10 @@ class AIChatPanel(QWidget):
         if not text:
             return
 
+        if self.pending_plan is not None:
+            self._append_note(self._tr("finish_review_before_sending"))
+            return
+
         if self.worker is not None and self.worker.isRunning():
             return
 
@@ -543,9 +697,8 @@ class AIChatPanel(QWidget):
         ):
             QMessageBox.warning(
                 self,
-                "Model Yüklü Değil",
-                "Lütfen önce üst araç çubuğundan bir GGUF model "
-                "seçip 'Yükle' butonuna basın.",
+                self._tr("ai_model_missing_title"),
+                self._tr("ai_model_missing_detail"),
             )
             return
 
@@ -687,17 +840,18 @@ Gerçek araç kullanımı:
             )
 
             self.status_label.setText(
-                self.token_snapshot.format_monitor_text()
+                self.token_snapshot.format_monitor_text(self._language())
             )
 
         except Exception as exc:
             self._append_error(
-                f"İstek hazırlanamadı: {exc}"
+                self._tr("ai_request_failed", error=exc)
             )
             return
 
         self._last_messages = messages
         self._tool_rounds = 0
+        self._tool_result_status.clear()
 
         self.pending_plan = None
 
@@ -788,37 +942,17 @@ Gerçek araç kullanımı:
     # ---------------------------------------------------------
 
     def _on_token(self, token: str) -> None:
-        if not self._stream_started:
-            self._stream_started = True
-
-            cursor = self.chat_view.textCursor()
-            cursor.movePosition(
-                QTextCursor.MoveOperation.End
-            )
-
-            cursor.insertHtml("<b>AI:</b> ")
-
-            self.chat_view.setTextCursor(cursor)
-
-        cursor = self.chat_view.textCursor()
-        cursor.movePosition(
-            QTextCursor.MoveOperation.End
-        )
-
-        cursor.insertText(token)
-
-        self.chat_view.setTextCursor(cursor)
-        self.chat_view.ensureCursorVisible()
+        self._stream_started = True
+        self._stream_buffer += token
+        # A partial plan/action is protocol output, not assistant prose. Keep
+        # it hidden while streaming and only reveal the sanitized final text.
+        lower = self._stream_buffer.lower()
+        visible = self._visible_message(self._stream_buffer)
+        self.chat_view.update_stream(visible, "AI")
 
     def _end_stream_line(self) -> None:
-        cursor = self.chat_view.textCursor()
-        cursor.movePosition(
-            QTextCursor.MoveOperation.End
-        )
-
-        cursor.insertHtml("<br>")
-
-        self.chat_view.setTextCursor(cursor)
+        self.chat_view.finish_stream()
+        self._stream_buffer = ""
 
     # ---------------------------------------------------------
     # Native tool calls
@@ -986,6 +1120,13 @@ Gerçek araç kullanımı:
             call_id = call["id"]
             function = call["function"]
             tool_name = function["name"]
+            pending_call = {
+                "call_id": call_id,
+                "name": tool_name,
+                "arguments": self._parse_tool_arguments(call) or {},
+                "action_index": None,
+            }
+            self._pending_native_calls.append(pending_call)
 
             arguments = self._parse_tool_arguments(call)
 
@@ -998,14 +1139,35 @@ Gerçek araç kullanımı:
 
             else:
                 try:
-                    result = self.ide_bridge.execute_tool(
+                    validation = self.ide_bridge.validate_tool_call(
                         tool_name,
                         arguments,
                     )
+                    result_ok = bool(validation.ok)
+                    result_message = str(validation.message)
+                    result_data = None
 
-                    result_ok = bool(result.ok)
-                    result_message = str(result.message)
-                    result_data = result.data
+                    if result_ok and tool_name in AIToolRegistry.MUTATING_ACTIONS:
+                        action = self._planned_action(tool_name, arguments)
+                        if action is None:
+                            result_ok = False
+                            result_message = "Araç işlemi güvenli inceleme biçimine dönüştürülemedi."
+                        else:
+                            if self.pending_plan is None:
+                                self.pending_plan = ChangePlan(
+                                    summary=self._tr("native_change_summary")
+                                )
+                            action_index = len(self.pending_plan.actions)
+                            self.pending_plan.actions.append(action)
+                            pending_call["action_index"] = action_index
+                    elif result_ok:
+                        result = self.ide_bridge.execute_tool(
+                            tool_name,
+                            arguments,
+                        )
+                        result_ok = bool(result.ok)
+                        result_message = str(result.message)
+                        result_data = result.data
 
                 except Exception as exc:
                     result_ok = False
@@ -1014,32 +1176,152 @@ Gerçek araç kullanımı:
                     )
                     result_data = None
 
-            serialized_result = self._serialize_tool_result(
+            self._pending_native_results[call_id] = (
                 result_ok,
                 result_message,
                 result_data,
             )
 
-            # Correct OpenAI tool-result protocol.
-            self._last_messages.append(
-                {
-                    "role": "tool",
-                    "tool_call_id": call_id,
-                    "content": serialized_result,
-                }
-            )
-
-            self._append_note(
-                f"[Araç: {tool_name}] {result_message}"
-            )
+            if tool_name not in AIToolRegistry.MUTATING_ACTIONS or not result_ok:
+                self._append_note(f"{self._tr('tool_status')}: {result_message}")
 
             self.task_logged.emit(
                 f"Araç çalıştırıldı: {tool_name} | "
                 f"Başarılı: {result_ok}"
             )
 
-        # Continue the same model turn using all tool results.
+        if self.pending_plan is not None and any(
+            call["action_index"] is not None
+            for call in self._pending_native_calls
+        ):
+            self._propose_plan(self.pending_plan)
+            return
+
+        self._complete_native_tool_round()
+
+    @staticmethod
+    def _planned_action(
+        name: str,
+        arguments: dict[str, Any],
+    ) -> PlannedAction | None:
+        path = arguments.get("path")
+        if not isinstance(path, str) or not path.strip():
+            return None
+        if name in {"create_file", "edit_file"}:
+            content = arguments.get("content")
+            if not isinstance(content, str):
+                return None
+            return PlannedAction(
+                action=name,
+                path=path,
+                content=content,
+                overwrite=arguments.get("overwrite") is True,
+            )
+        if name == "move_file":
+            destination = arguments.get("destination")
+            if not isinstance(destination, str) or not destination.strip():
+                return None
+            return PlannedAction(
+                action=name,
+                path=path,
+                destination=destination,
+            )
+        if name in {"delete_file", "create_folder"}:
+            return PlannedAction(action=name, path=path)
+        return None
+
+    def _complete_native_tool_round(self) -> None:
+        for call in self._pending_native_calls:
+            call_id = call["call_id"]
+            ok, message, data = self._pending_native_results.get(
+                call_id,
+                (False, "Araç sonucu alınamadı.", None),
+            )
+            self._last_messages.append({
+                "role": "tool",
+                "tool_call_id": call_id,
+                "content": self._serialize_tool_result(ok, message, data),
+            })
+        self._pending_native_calls.clear()
+        self._pending_native_results.clear()
+        self._pending_native_action_ids.clear()
         self._start_worker()
+
+    def approve_pending_action(self, index: int) -> None:
+        if (
+            self.pending_plan is None
+            or self.ide_bridge is None
+            or index < 0
+            or index >= len(self.pending_plan.actions)
+            or self._review_action_states[index] != "pending"
+        ):
+            return
+        action = self.pending_plan.actions[index]
+        result = self.ide_bridge.execute_approved_tool(
+            action.action,
+            self._tool_args_for_action(action),
+        )
+        self._review_action_states[index] = "completed" if result.ok else "failed"
+        self._tool_result_status[action.path] = (bool(result.ok), str(result.message))
+        if action.destination:
+            self._tool_result_status[action.destination] = (
+                bool(result.ok), str(result.message)
+            )
+        self.chat_view.update_action_card(
+            str(index),
+            self._tr("completed") if result.ok else self._tr("failed"),
+            pending=False,
+        )
+        if result.ok:
+            self.task_logged.emit(f"AI değişikliği uygulandı: {action.path}")
+            self.plan_applied.emit()
+        else:
+            self._append_error(result.message)
+            self.task_logged.emit(f"AI değişikliği başarısız: {action.path}")
+        self._resolve_native_action(index, bool(result.ok), str(result.message), result.data)
+        self._finish_review_if_done()
+
+    def reject_pending_action(self, index: int) -> None:
+        if (
+            self.pending_plan is None
+            or index < 0
+            or index >= len(self.pending_plan.actions)
+            or self._review_action_states[index] != "pending"
+        ):
+            return
+        action = self.pending_plan.actions[index]
+        message = self._tr("action_rejected")
+        self._review_action_states[index] = "rejected"
+        self.chat_view.update_action_card(
+            str(index), message, pending=False
+        )
+        self._resolve_native_action(index, False, message, None)
+        self.task_logged.emit(f"AI değişikliği reddedildi: {action.path}")
+        self._finish_review_if_done()
+
+    def _resolve_native_action(
+        self,
+        index: int,
+        ok: bool,
+        message: str,
+        data: Any,
+    ) -> None:
+        for call in self._pending_native_calls:
+            if call.get("action_index") == index:
+                self._pending_native_results[call["call_id"]] = (
+                    ok, message, data
+                )
+
+    def _finish_review_if_done(self) -> None:
+        if self.pending_plan is None or any(
+            state == "pending" for state in self._review_action_states
+        ):
+            return
+        self.pending_plan = None
+        self.status_label.setText(self._tr("completed"))
+        self.btn_send.setEnabled(True)
+        if self._pending_native_calls:
+            self._complete_native_tool_round()
 
     # ---------------------------------------------------------
     # Legacy JSON compatibility
@@ -1181,58 +1463,33 @@ Gerçek araç kullanımı:
 
             return True
 
-        if action_name == "create_folder":
-            # Never bypass the IDEBridge approval system.
+        if action_name in AIToolRegistry.MUTATING_ACTIONS:
             if self.ide_bridge is None:
                 self._append_error(
-                    "Klasör oluşturmak için IDEBridge gerekli."
+                    "Yazma işlemi için güvenli IDEBridge gerekli."
                 )
                 self._finish_request()
                 return True
-
-            ok, message, data = self._execute_legacy_action(
-                action
+            validation = self.ide_bridge.validate_tool_call(
+                action_name,
+                {key: value for key, value in action.items() if key != "action"},
             )
-
-            self._append_note(
-                f"[Klasör oluşturma] {message}"
+            if not validation.ok:
+                self._append_error(validation.message)
+                self._finish_request()
+                return True
+            planned = self._planned_action(
+                action_name,
+                {key: value for key, value in action.items() if key != "action"},
             )
-
-            if ok:
-                self.plan_applied.emit()
-
-            self._finish_request()
-            return True
-
-        if action_name in {
-            "create_file",
-            "edit_file",
-            "delete_file",
-        }:
-            mapped = (
-                "create"
-                if action_name == "create_file"
-                else (
-                    "delete"
-                    if action_name == "delete_file"
-                    else "modify"
-                )
-            )
-
-            plan = ChangePlan(
+            if planned is None:
+                self._append_error("İşlem güvenli inceleme biçimine dönüştürülemedi.")
+                self._finish_request()
+                return True
+            self._propose_plan(ChangePlan(
                 summary=f"{action_name}: {path}",
-                actions=[
-                    PlannedAction(
-                        action=mapped,
-                        path=path,
-                        content=str(action.get("content", "")),
-                        description=action_name,
-                    )
-                ],
-            )
-
-            self._propose_plan(plan)
-
+                actions=[planned],
+            ))
             return True
 
         return False
@@ -1417,40 +1674,94 @@ Gerçek araç kullanımı:
         self,
         plan: ChangePlan,
     ) -> None:
-        """Show a proposed plan through the existing DiffViewer signal."""
+        """Validate and expose one plan through the existing review UI."""
+        if self.ide_bridge is None:
+            self._append_error(self._tr("safe_bridge_required"))
+            self._finish_request()
+            return
+        if not plan.actions:
+            self._append_note(self._tr("no_actions_to_review"))
+            self._finish_request()
+            return
+
+        review_files: list[dict[str, Any]] = []
+        for action in plan.actions:
+            arguments = self._tool_args_for_action(action)
+            validation = self.ide_bridge.validate_tool_call(
+                action.action,
+                arguments,
+            )
+            if not validation.ok:
+                self._append_error(f"{action.path}: {validation.message}")
+                self._finish_request()
+                return
+            old_text = self._read_existing_for_diff(action.path)
+            if action.action in {"create_file", "edit_file"}:
+                new_text = action.content
+            elif action.action == "move_file":
+                new_text = old_text
+            else:
+                new_text = ""
+            review_files.append({
+                "path": action.path,
+                "old_text": old_text,
+                "new_text": new_text,
+                "action": action.action,
+                "destination": action.destination,
+            })
 
         self.pending_plan = plan
+        self._review_action_states = ["pending"] * len(plan.actions)
+        self.plan_proposed.emit(plan, review_files)
 
-        diffs: list[tuple[str, str, str]] = []
-
-        for action in plan.actions:
-            old_text = self._read_existing_for_diff(
-                action.path
-            )
-
-            diffs.append(
-                (
-                    action.path,
-                    old_text,
-                    action.content or "",
-                )
-            )
-
-        self.plan_proposed.emit(
-            plan,
-            diffs,
+        counts = [
+            self._diff_counts(item["old_text"], item["new_text"])
+            for item in review_files
+        ]
+        additions = sum(item[0] for item in counts)
+        deletions = sum(item[1] for item in counts)
+        self.chat_view.append_action_group(
+            self._tr("ai_proposed_changes"),
+            self._tr(
+                "files_and_totals",
+                count=len(plan.actions),
+                additions=additions,
+                deletions=deletions,
+            ),
+            "localforge-action:approve-all",
+            "localforge-action:reject-all",
+            labels={
+                "approve": self._tr("approve_all"),
+                "reject": self._tr("reject_all"),
+            },
         )
+        for index, (action, review, delta) in enumerate(
+            zip(plan.actions, review_files, counts)
+        ):
+            self.chat_view.append_action_card({
+                "id": str(index),
+                "action": action.action,
+                "title": self._tr(action.action).upper(),
+                "path": action.path,
+                "new_path": action.destination,
+                "additions": delta[0],
+                "deletions": delta[1],
+                "show_stats": action.action != "create_folder",
+                "status": self._tr("waiting_for_approval"),
+                "labels": {
+                    "preview": self._tr("preview_changes"),
+                    "approve": self._tr("approve"),
+                    "reject": self._tr("reject"),
+                },
+            })
 
-        self._append_note(
-            f"Değişiklik planı hazır: {len(plan.actions)} işlem. "
-            "Onayınızı bekliyor."
-        )
-
+        self.status_label.setText(self._tr("waiting_for_approval"))
+        self._append_note(self._tr("approval_required_note"))
         self.task_logged.emit(
             f"Değişiklik planı oluşturuldu: {len(plan.actions)} işlem"
         )
-
         self._finish_request()
+        self.btn_send.setEnabled(False)
 
     # ---------------------------------------------------------
     # Main AI response handler
@@ -1472,7 +1783,7 @@ Gerçek araç kullanımı:
         )
 
         self.status_label.setText(
-            self.token_snapshot.format_monitor_text()
+            self.token_snapshot.format_monitor_text(self._language())
         )
 
         # Display response text.
@@ -1537,7 +1848,7 @@ Gerçek araç kullanımı:
             self.worker.request_stop()
 
             self.status_label.setText(
-                "Üretim durduruluyor..."
+                self._tr("ai_stopping")
             )
 
             self.btn_stop.setEnabled(False)
@@ -1546,18 +1857,18 @@ Gerçek araç kullanımı:
         self._finish_request()
 
         self._append_note(
-            "AI isteği kullanıcı tarafından durduruldu."
+            self._tr("ai_cancelled")
         )
 
         self.task_logged.emit(
-            "AI isteği durduruldu."
+            self._tr("ai_request_stopped")
         )
 
     def _on_ai_error(self, error: str) -> None:
         self._finish_request()
 
         self.status_label.setText(
-            "Hata oluştu"
+            self._tr("ai_error_status")
         )
 
         self._append_error(error)
@@ -1571,48 +1882,16 @@ Gerçek araç kullanımı:
     # ---------------------------------------------------------
 
     def approve_pending_plan(self) -> None:
-        if (
-            self.pending_plan is None
-            or self.backup_manager is None
-        ):
+        if self.pending_plan is None:
             return
-
-        try:
-            logs = apply_change_plan(
-                self.pending_plan,
-                self.project_manager,
-                self.backup_manager,
-            )
-
-            for line in logs:
-                if self.history_logger:
-                    self.history_logger(line)
-
-            self._append_note(
-                f"Plan Uygulandı: {len(logs)} işlem tamamlandı."
-            )
-
-            self.task_logged.emit(
-                f"Plan uygulandı: {len(logs)} işlem"
-            )
-
-            self.pending_plan = None
-
-            self.plan_applied.emit()
-
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Plan Uygulama Hatası",
-                str(exc),
-            )
+        for index in range(len(self.pending_plan.actions)):
+            self.approve_pending_action(index)
 
     def reject_pending_plan(self) -> None:
-        self.pending_plan = None
-
-        self._append_note(
-            "Plan kullanıcı tarafından reddedildi."
-        )
+        if self.pending_plan is None:
+            return
+        for index in range(len(self.pending_plan.actions)):
+            self.reject_pending_action(index)
 
     # ---------------------------------------------------------
     # Undo and clear
@@ -1634,7 +1913,7 @@ Gerçek araç kullanımı:
 
         QMessageBox.information(
             self,
-            "Geri Alma",
+            self._tr("undo_title"),
             message,
         )
 
@@ -1645,6 +1924,11 @@ Gerçek araç kullanımı:
         self.chat_view.clear()
 
         self.pending_plan = None
+        self._pending_native_calls.clear()
+        self._pending_native_results.clear()
+        self._pending_native_action_ids.clear()
+        self._review_action_states.clear()
+        self._tool_result_status.clear()
         self._last_messages.clear()
         self._tool_rounds = 0
         self._stream_started = False
@@ -1657,5 +1941,26 @@ Gerçek araç kullanımı:
             self._save_project_config()
 
         self.status_label.setText(
-            "Hazır | Token: 0"
+            self._tr("ai_ready_tokens")
         )
+
+    def _tr(self, key: str, **values) -> str:
+        return self.language_manager.tr(key, **values) if self.language_manager is not None else key.replace("_", " ").title()
+
+    def _language(self) -> str:
+        return self.language_manager.language if self.language_manager is not None else "en"
+
+    def _retranslate(self, *_args) -> None:
+        if not hasattr(self, "header"):
+            return
+        self.header.setText(self._tr("ai_assistant"))
+        if self.token_snapshot.input_tokens == 0 and self.token_snapshot.output_tokens == 0:
+            self.status_label.setText(self._tr("ai_ready_tokens"))
+        self.chk_thinker.setText(self._tr("thinker") + " " + ("Planning Layer Active" if self.language_manager and self.language_manager.language == "en" else "Planlama Katmanı Aktif"))
+        self.btn_new_chat.setText(self._tr("new_chat"))
+        self.btn_undo.setText(self._tr("undo_change"))
+        self.btn_clear.setText(self._tr("clear"))
+        self.prompt_input.setPlaceholderText(self._tr("prompt_placeholder"))
+        self.btn_send.setText(self._tr("send"))
+        self.btn_stop.setText(self._tr("stop"))
+        self.chat_view.refresh_language()

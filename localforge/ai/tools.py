@@ -1,9 +1,9 @@
-
 """Safe, project-scoped file-system tools for the LocalForge AI coding agent."""
 
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import tempfile
 from dataclasses import dataclass
@@ -42,6 +42,7 @@ class AIToolRegistry:
         "edit_file",
         "create_folder",
         "delete_file",
+        "move_file",
     }
 
     ALLOWED_ACTIONS = {
@@ -52,6 +53,7 @@ class AIToolRegistry:
         "list_files",
         "get_file_info",
         "delete_file",
+        "move_file",
     }
 
     def __init__(
@@ -169,6 +171,16 @@ class AIToolRegistry:
             # A backup failure must prevent the destructive operation.
             self.backup_manager.backup_file(target)
 
+    def _missing_directories(self, target: Path) -> list[Path]:
+        """List absent directories from a target's parent up to project root."""
+        root = self._project_root()
+        missing: list[Path] = []
+        current = target if target.is_dir() else target.parent
+        while current != root and not current.exists():
+            missing.append(current)
+            current = current.parent
+        return missing
+
     @staticmethod
     def _atomic_write_text(target: Path, content: str) -> None:
         """Write through a temporary file to avoid partial file contents."""
@@ -200,6 +212,22 @@ class AIToolRegistry:
                     temporary_path.unlink(missing_ok=True)
                 except OSError:
                     pass
+
+    @staticmethod
+    def _verify_text_file(target: Path, expected: str) -> bool:
+        """Verify the committed file exists and exactly matches the request."""
+        try:
+            return target.is_file() and target.read_text(encoding="utf-8") == expected
+        except (OSError, UnicodeError):
+            return False
+
+    @staticmethod
+    def _file_digest(target: Path) -> str:
+        digest = hashlib.sha256()
+        with target.open("rb") as file:
+            for chunk in iter(lambda: file.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
     # ---------------------------------------------------------
     # File tools
@@ -241,6 +269,11 @@ class AIToolRegistry:
                     raise ValueError("Hedef bir dosya değil.")
 
                 self._backup_existing_file(target)
+            elif self.backup_manager is not None:
+                self.backup_manager.create_batch(
+                    f"Dosya oluşturuldu: {path}",
+                    [target, *self._missing_directories(target)],
+                )
 
             target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -253,18 +286,18 @@ class AIToolRegistry:
                     f"Dosya zaten mevcut: {path}",
                 )
 
-            if target.exists():
-                self._backup_existing_file(target)
-
             self._atomic_write_text(target, content)
 
-            if not target.is_file():
-                return ToolResult(False, f"Dosya oluşturulamadı: {path}")
+            if not self._verify_text_file(target, content):
+                return ToolResult(
+                    False,
+                    f"Dosya oluşturma doğrulanamadı: {path}",
+                )
 
             return ToolResult(
                 True,
-                f"Dosya oluşturuldu: {path}",
-                str(target),
+                f"Dosya oluşturuldu ve içeriği doğrulandı: {path}",
+                {"path": str(target), "verified": True},
             )
 
         except Exception as exc:
@@ -361,16 +394,16 @@ class AIToolRegistry:
 
             self._atomic_write_text(target, content)
 
-            if not target.is_file():
+            if not self._verify_text_file(target, content):
                 return ToolResult(
                     False,
-                    f"Dosya düzenlenemedi: {path}",
+                    f"Dosya düzenleme ve içerik doğrulaması başarısız: {path}",
                 )
 
             return ToolResult(
                 True,
-                f"Dosya güncellendi: {path}",
-                str(target),
+                f"Dosya güncellendi ve içeriği doğrulandı: {path}",
+                {"path": str(target), "verified": True},
             )
 
         except Exception as exc:
@@ -415,6 +448,12 @@ class AIToolRegistry:
                 return ToolResult(
                     False,
                     f"Aynı konumda bir dosya mevcut: {path}",
+                )
+
+            if self.backup_manager is not None:
+                self.backup_manager.create_batch(
+                    f"Klasör oluşturuldu: {path}",
+                    [target, *self._missing_directories(target)],
                 )
 
             target.mkdir(parents=True, exist_ok=True)
@@ -606,6 +645,8 @@ class AIToolRegistry:
             if target.is_file():
                 self._backup_existing_file(target)
                 target.unlink()
+                if target.exists():
+                    return ToolResult(False, f"Dosya silme doğrulanamadı: {path}")
 
                 return ToolResult(
                     True,
@@ -613,6 +654,11 @@ class AIToolRegistry:
                 )
 
             if target.is_dir():
+                if self.backup_manager is not None:
+                    self.backup_manager.create_batch(
+                        f"Boş klasör silindi: {path}",
+                        [target],
+                    )
                 try:
                     target.rmdir()
                 except OSError:
@@ -621,6 +667,8 @@ class AIToolRegistry:
                         "Klasör boş değil. İçeriğiyle birlikte toplu "
                         "silme işlemi desteklenmiyor.",
                     )
+                if target.exists():
+                    return ToolResult(False, f"Klasör silme doğrulanamadı: {path}")
 
                 return ToolResult(
                     True,
@@ -637,6 +685,57 @@ class AIToolRegistry:
                 False,
                 f"delete_file hatası ({path}): {exc}",
             )
+
+    def move_file(
+        self,
+        path: str,
+        destination: str,
+        *,
+        approved: bool = False,
+    ) -> ToolResult:
+        """Move/rename one project file, recording both paths for undo."""
+        if not approved:
+            return self._approval_required("move_file")
+        try:
+            self._validate_path(path)
+            self._validate_path(destination)
+            source = self._safe_path(path)
+            target = self._safe_path(destination)
+            if source == self._project_root() or target == self._project_root():
+                raise ValueError("Proje kökü taşıma hedefi olamaz.")
+            if not source.is_file():
+                return ToolResult(False, f"Taşınacak dosya bulunamadı: {path}")
+            if target.exists():
+                return ToolResult(False, f"Hedef zaten mevcut: {destination}")
+            if self.backup_manager is not None:
+                self.backup_manager.create_batch(
+                    f"Dosya taşındı: {path} → {destination}",
+                    [source, target, *self._missing_directories(target)],
+                )
+            target.parent.mkdir(parents=True, exist_ok=True)
+            # Revalidate both paths immediately before the filesystem change.
+            source = self._safe_path(path)
+            target = self._safe_path(destination)
+            if not source.is_file() or target.exists():
+                raise ValueError("Taşıma hedefi değişti; işlem iptal edildi.")
+            original_digest = self._file_digest(source)
+            source.replace(target)
+            if (
+                source.exists()
+                or not target.is_file()
+                or self._file_digest(target) != original_digest
+            ):
+                return ToolResult(
+                    False,
+                    f"Dosya taşıma doğrulanamadı: {path} → {destination}",
+                )
+            return ToolResult(
+                True,
+                f"Dosya taşındı ve doğrulandı: {path} → {destination}",
+                {"path": str(target), "verified": True},
+            )
+        except Exception as exc:
+            return ToolResult(False, f"move_file hatası ({path}): {exc}")
 
     # ---------------------------------------------------------
     # Action dispatcher
@@ -748,6 +847,16 @@ class AIToolRegistry:
                 approved=approved,
             )
 
+        if action == "move_file":
+            destination = action_dict.get("destination")
+            if not isinstance(destination, str):
+                return ToolResult(False, "destination metin olmalıdır.")
+            return self.move_file(
+                path,
+                destination,
+                approved=approved,
+            )
+
         return ToolResult(
             False,
             f"İşlenemeyen araç eylemi: {action}",
@@ -835,6 +944,12 @@ class AIToolRegistry:
                     continue
 
                 result["max_chars"] = max_chars
+
+            if action == "move_file":
+                destination = data.get("destination")
+                if not isinstance(destination, str) or not destination.strip():
+                    continue
+                result["destination"] = destination
 
             return result
 

@@ -1,4 +1,3 @@
-
 """Hugging Face GGUF model browser and downloader for LocalForge."""
 
 from __future__ import annotations
@@ -30,6 +29,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
+from localforge.core.language_manager import LanguageManager
 from localforge.core.system_monitor import get_system_stats
 
 
@@ -320,13 +320,9 @@ class ModelFilesWorker(QThread):
     files_done = Signal(list)
     error = Signal(str)
 
-    def __init__(
-        self,
-        repo_id: str,
-        parent=None,
-    ) -> None:
+    def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        self.repo_id = repo_id
+        self.repo_id = ""
 
     def run(self) -> None:
         try:
@@ -354,7 +350,7 @@ class ModelFilesWorker(QThread):
                     )
 
                     # Some API versions may not accept expand.
-                    if response.status_code == 400 and "expand" in params:
+                    if response.status_code == 400 and params is not None and "expand" in params:
                         params = {"recursive": "true"}
 
                         response = session.get(
@@ -723,8 +719,11 @@ class HuggingFaceModelDialog(QDialog):
         self,
         models_dir: Path,
         parent=None,
+        language_manager: LanguageManager | None = None,
     ) -> None:
         super().__init__(parent)
+
+        self.language_manager = language_manager
 
         self.models_dir = Path(models_dir)
 
@@ -745,6 +744,9 @@ class HuggingFaceModelDialog(QDialog):
         self.setMinimumSize(760, 520)
 
         self._build_ui()
+        if self.language_manager is not None:
+            self.language_manager.language_changed.connect(self._retranslate)
+        self._retranslate()
 
     # -----------------------------------------------------
     # UI
@@ -754,20 +756,20 @@ class HuggingFaceModelDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setSpacing(10)
 
-        title = QLabel("HUGGING FACE MODEL MERKEZİ")
-        title.setStyleSheet(
+        self.title_label = QLabel("HUGGING FACE MODEL MERKEZİ")
+        self.title_label.setStyleSheet(
             "font-size: 15pt; font-weight: bold;"
         )
 
-        layout.addWidget(title)
+        layout.addWidget(self.title_label)
 
-        description = QLabel(
+        self.description_label = QLabel(
             "Modelleri ara, GGUF dosyalarını incele ve "
             "bilgisayarına uygunluğunu tahmin et."
         )
 
-        description.setWordWrap(True)
-        layout.addWidget(description)
+        self.description_label.setWordWrap(True)
+        layout.addWidget(self.description_label)
 
         search_row = QHBoxLayout()
 
@@ -880,6 +882,23 @@ class HuggingFaceModelDialog(QDialog):
 
         self.search_input.setText("GGUF")
         self.search_models()
+
+    def _tr(self, key: str, **values) -> str:
+        return self.language_manager.tr(key, **values) if self.language_manager is not None else key.replace("_", " ").title()
+
+    def _retranslate(self, *_args) -> None:
+        if not hasattr(self, "search_button"):
+            return
+        self.setWindowTitle(self._tr("hf_title"))
+        self.title_label.setText(self._tr("hf_panel_title"))
+        self.description_label.setText(self._tr("hf_description"))
+        self.search_input.setPlaceholderText(self._tr("hf_search_placeholder"))
+        self.search_button.setText(self._tr("search"))
+        self.info_label.setText(self._tr("hf_select_info"))
+        self.status_label.setText(self._tr("ready"))
+        self.download_button.setText(self._tr("hf_download_selected"))
+        self.cancel_button.setText(self._tr("hf_cancel_download"))
+        self.close_button.setText(self._tr("close"))
 
     # -----------------------------------------------------
     # Search
@@ -1026,10 +1045,8 @@ class HuggingFaceModelDialog(QDialog):
             f"{repo_id} dosyaları alınıyor..."
         )
 
-        worker = ModelFilesWorker(
-            repo_id,
-            self,
-        )
+        worker = ModelFilesWorker(parent=self)
+        worker.repo_id = repo_id
 
         self.files_worker = worker
 
