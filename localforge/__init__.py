@@ -1,4 +1,4 @@
-"""LocalForge IDE - Yerel Yapay Zeka Destekli Python IDE."""
+"""Doku IDE - Yerel yapay zekâ destekli geliştirme ortamı."""
 
-__version__ = "1.0.0"
-__app_name__ = "LocalForge IDE"
+from localforge.version import __version__
+__app_name__ = "Doku IDE"

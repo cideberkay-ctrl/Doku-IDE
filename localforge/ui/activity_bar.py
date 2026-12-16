@@ -48,6 +48,11 @@ class ActivityBar(QFrame):
             ("source_control", "source_control", "git.svg"),
             ("extensions", "plugins", "extensions.svg"),
             ("ai", "ai_assistant", "ai.svg"),
+            ("model", "gguf_model", "model.svg"),
+            ("terminal", "terminal", "terminal.svg"),
+            ("media", "media_preview", "media.svg"),
+            ("run", "run", "run.svg"),
+            ("save", "save", "save.svg"),
         ]
         for key, label_key, icon_name in specs:
             button = ActivityButton(key, label_key, f"{icons_root}/{icon_name}")

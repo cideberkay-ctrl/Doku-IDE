@@ -1,5 +1,4 @@
-
-"""Entry point for LocalForge IDE."""
+"""Entry point for DokuIDE."""
 
 from __future__ import annotations
 
@@ -13,7 +12,7 @@ os.environ.setdefault("PYTHONIOENCODING", "utf-8")
 
 
 def set_windows_app_id() -> None:
-    """Give LocalForge a separate Windows taskbar identity."""
+    """Give DokuIDE a separate Windows taskbar identity."""
 
     if sys.platform != "win32":
         return
@@ -25,7 +24,7 @@ def set_windows_app_id() -> None:
         function.argtypes = [ctypes.c_wchar_p]
         function.restype = ctypes.c_long
 
-        result = function("Berkay.LocalForge.IDE")
+        result = function("Berkay.DokuIDE")
 
         if result < 0:
             print(f"Windows App ID ayarlanamadı: HRESULT {result}")
@@ -39,12 +38,10 @@ set_windows_app_id()
 
 
 for stream in (sys.stdout, sys.stderr):
-    if hasattr(stream, "reconfigure"):
+    reconfigure = getattr(stream, "reconfigure", None)
+    if callable(reconfigure):
         try:
-            stream.reconfigure(
-                encoding="utf-8",
-                errors="replace",
-            )
+            reconfigure(encoding="utf-8", errors="replace")
         except Exception:
             pass
 
@@ -58,15 +55,15 @@ from localforge.ui.main_window import MainWindow
 def main() -> int:
     app = QApplication(sys.argv)
 
-    app.setApplicationName("LocalForge IDE")
-    app.setApplicationDisplayName("LocalForge IDE")
-    app.setOrganizationName("LocalForge")
+    app.setApplicationName("Doku IDE")
+    app.setApplicationDisplayName("Doku IDE")
+    app.setOrganizationName("Doku IDE")
 
     icon_manager = IconManager()
     logo = icon_manager.get_app_logo()
 
     if logo.isNull():
-        print("UYARI: LocalForge logosu yüklenemedi!")
+        print("UYARI: DokuIDE logosu yüklenemedi!")
     else:
         app.setWindowIcon(logo)
 

@@ -1,13 +1,16 @@
-"""MainWindow assembling the bilingual, modern LocalForge IDE."""
+"""MainWindow assembling the bilingual, modern DokuIDE interface."""
 
 from __future__ import annotations
 
 import platform
 import sys
+import json
+import urllib.request
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QUrl
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -27,7 +30,11 @@ from PySide6.QtWidgets import (
     QPushButton,
     QVBoxLayout,
     QWidget,
+    QScrollArea,
 )
+from PySide6.QtGui import QPixmap
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
 
 from localforge.core.config import ConfigManager, normalize_language
 from localforge.core.icon_manager import IconManager
@@ -45,6 +52,7 @@ from localforge.ui.ai_chat import AIChatPanel
 from localforge.ui.code_editor import EditorTabWidget
 from localforge.ui.diff_viewer import DiffViewerWidget
 from localforge.ui.file_explorer import FileExplorerPanel
+from localforge.ui.git_panel import GitPanel
 from localforge.ui.model_selector import ModelSelectorWidget
 from localforge.ui.settings_dialog import SettingsDialog
 from localforge.ui.terminal_panel import TerminalPanel
@@ -54,7 +62,7 @@ from localforge.ui.welcome_widget import WelcomeWidget
 
 
 class MainWindow(QMainWindow):
-    """Modern bilingual main window for LocalForge IDE."""
+    """Modern bilingual main window for DokuIDE."""
 
     def __init__(
         self,
@@ -106,7 +114,7 @@ class MainWindow(QMainWindow):
     def _initialize_ui(self) -> None:
         """Build the single application UI tree exactly once."""
         if self._ui_initialized:
-            raise RuntimeError("LocalForge UI has already been initialized.")
+            raise RuntimeError("DokuIDE UI has already been initialized.")
         self._build_panels()
         self._build_menu_and_toolbar()
         self._build_status_bar()
@@ -194,9 +202,6 @@ class MainWindow(QMainWindow):
             self.left_tabs.setTabText(
                 0, self._tr("explorer")
             )
-            self.left_tabs.setTabText(
-                1, self._tr("plugins")
-            )
 
         if hasattr(self, "bottom_tabs"):
             self.bottom_tabs.setTabText(
@@ -225,9 +230,12 @@ class MainWindow(QMainWindow):
             self.right_tabs.setTabText(
                 2, self._tr("changes")
             )
-            self.right_tabs.setTabText(
-                3, self._tr("history")
-            )
+            self.right_tabs.setTabText(3, self._tr("git"))
+            self.right_tabs.setTabText(4, self._tr("history"))
+            self.right_tabs.setTabText(5, self._tr("plugins"))
+            self.right_tabs.setTabText(6, self._tr("media_preview"))
+        if hasattr(self, "btn_fetch_extensions"):
+            self.btn_fetch_extensions.setText(self._tr("fetch_extensions"))
 
         if hasattr(self, "main_toolbar"):
             self.main_toolbar.setWindowTitle(
@@ -292,14 +300,16 @@ class MainWindow(QMainWindow):
             language_manager=self.language_manager,
         )
         self.extensions_list = QListWidget(self)
+        self.extensions_panel = QWidget(self)
+        extensions_layout = QVBoxLayout(self.extensions_panel)
+        self.btn_fetch_extensions = QPushButton(self._tr("fetch_extensions"), self.extensions_panel)
+        extensions_layout.addWidget(self.btn_fetch_extensions)
+        extensions_layout.addWidget(self.extensions_list, 1)
+        self.btn_fetch_extensions.clicked.connect(self._fetch_remote_extensions)
 
         self.left_tabs.addTab(
             self.file_explorer,
             self._tr("explorer"),
-        )
-        self.left_tabs.addTab(
-            self.extensions_list,
-            self._tr("plugins"),
         )
 
         self.editor_tabs = EditorTabWidget(self, language_manager=self.language_manager)
@@ -348,6 +358,14 @@ class MainWindow(QMainWindow):
             terminal=self.terminal,
         )
 
+        self.model_selector = ModelSelectorWidget(
+            self.config_manager,
+            self.server_manager,
+            self.icon_manager,
+            self,
+            language_manager=self.language_manager,
+        )
+
         self.ai_chat = AIChatPanel(
             self.config_manager,
             self.project_manager,
@@ -357,6 +375,7 @@ class MainWindow(QMainWindow):
             ide_bridge=self.ide_bridge,
             language_manager=self.language_manager,
         )
+        self.ai_chat.set_model_selector(self.model_selector)
 
         self.thinker_view = QPlainTextEdit(self)
         self.thinker_view.setReadOnly(True)
@@ -365,6 +384,7 @@ class MainWindow(QMainWindow):
         )
 
         self.diff_viewer = DiffViewerWidget(self, language_manager=self.language_manager)
+        self.git_panel = GitPanel(self.project_manager, self)
         self.task_history = QListWidget(self)
 
         self.right_tabs.addTab(
@@ -379,10 +399,26 @@ class MainWindow(QMainWindow):
             self.diff_viewer,
             self._tr("changes"),
         )
+        self.right_tabs.addTab(self.git_panel, self._tr("git"))
         self.right_tabs.addTab(
             self.task_history,
             self._tr("history"),
         )
+        self.right_tabs.addTab(self.extensions_panel, self._tr("plugins"))
+
+        self.media_view = QLabel(self._tr("media_preview"), self)
+        self.media_view.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.media_video = QVideoWidget(self)
+        self.media_player = QMediaPlayer(self)
+        self.media_audio = QAudioOutput(self)
+        self.media_player.setAudioOutput(self.media_audio)
+        self.media_player.setVideoOutput(self.media_video)
+        self.media_page = QWidget(self)
+        media_layout = QVBoxLayout(self.media_page)
+        media_layout.addWidget(self.media_view, 1)
+        media_layout.addWidget(self.media_video, 1)
+        self.media_video.hide()
+        self.right_tabs.addTab(self.media_page, self._tr("media_preview"))
 
         self.ai_chat.active_file_provider = (
             self.editor_tabs.current_file_path
@@ -421,7 +457,7 @@ class MainWindow(QMainWindow):
 
         self.left_tabs.setMinimumWidth(170)
         center_bottom_split.setMinimumWidth(320)
-        self.right_tabs.setMinimumWidth(220)
+        self.right_tabs.setMinimumWidth(320)
         self.main_splitter.setStretchFactor(0, 18)
         self.main_splitter.setStretchFactor(1, 62)
         self.main_splitter.setStretchFactor(2, 20)
@@ -700,19 +736,6 @@ class MainWindow(QMainWindow):
             Qt.ToolBarArea.TopToolBarArea,
             self.main_toolbar,
         )
-
-        self.model_selector = ModelSelectorWidget(
-            self.config_manager,
-            self.server_manager,
-            self.icon_manager,
-            self,
-            language_manager=self.language_manager,
-        )
-        self.addToolBar(
-            Qt.ToolBarArea.TopToolBarArea,
-            self.main_toolbar,
-        )
-        self.main_toolbar.addWidget(self.model_selector)
 
     # ---------------------------------------------------------
     # Status bar
@@ -1735,13 +1758,94 @@ class MainWindow(QMainWindow):
             self.file_explorer.search_input.setFocus()
         elif key == "source_control":
             self.right_tabs.setVisible(True)
-            self.right_tabs.setCurrentWidget(self.diff_viewer)
+            self.right_tabs.setCurrentWidget(self.git_panel)
+            self.git_panel.refresh()
         elif key == "extensions":
-            self.left_tabs.setVisible(True)
-            self.left_tabs.setCurrentIndex(1)
+            self.right_tabs.setVisible(True)
+            self.right_tabs.setCurrentWidget(self.extensions_panel)
         elif key == "ai":
             self.right_tabs.setVisible(True)
             self.right_tabs.setCurrentWidget(self.ai_chat)
             self.ai_chat.prompt_input.setFocus()
+        elif key == "model":
+            self.right_tabs.setVisible(True)
+            self.right_tabs.setCurrentWidget(self.ai_chat)
+        elif key == "terminal":
+            self.bottom_tabs.setCurrentWidget(self.terminal)
+            self.bottom_tabs.setVisible(True)
+        elif key == "run":
+            self._run_current_file()
+        elif key == "save":
+            self._save_current_file()
+        elif key == "media":
+            self._choose_media_file()
         elif key == "settings":
             self._open_settings()
+
+    def _choose_media_file(self) -> None:
+        filters = "Media files (*.png *.jpg *.jpeg *.gif *.bmp *.webp *.mp4 *.mov *.mkv *.avi *.mp3 *.wav);;All files (*)"
+        filename, _ = QFileDialog.getOpenFileName(self, self._tr("media_preview"), "", filters)
+        if not filename:
+            return
+        path = Path(filename)
+        self.right_tabs.setVisible(True)
+        self.right_tabs.setCurrentWidget(self.media_page)
+        if path.suffix.lower() in {".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp"}:
+            pixmap = QPixmap(str(path))
+            if pixmap.isNull():
+                self.media_view.setText(self._tr("media_unavailable"))
+                return
+            self.media_video.hide()
+            self.media_view.show()
+            self.media_view.setPixmap(pixmap.scaled(self.media_page.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+        else:
+            self.media_view.hide()
+            self.media_video.show()
+            self.media_player.setSource(QUrl.fromLocalFile(str(path.resolve())))
+            self.media_player.play()
+
+    def show_model_center(self, panel: QWidget) -> None:
+        """Show the Hugging Face browser inside the right workspace panel."""
+        existing = getattr(self, "model_center_panel", None)
+        if existing is not None:
+            index = self.right_tabs.indexOf(existing)
+            if index >= 0:
+                self.right_tabs.removeTab(index)
+            existing.deleteLater()
+        self.model_center_panel = panel
+        index = self.right_tabs.addTab(panel, self._tr("model_center_short"))
+        self.right_tabs.setCurrentIndex(index)
+        self.right_tabs.setVisible(True)
+        close_button = getattr(panel, "close_button", None)
+        if close_button is not None:
+            close_button.clicked.connect(lambda: self._close_model_center(panel))
+        panel.destroyed.connect(lambda _obj=None: self.model_selector.refresh_models())
+
+    def _close_model_center(self, panel: QWidget) -> None:
+        index = self.right_tabs.indexOf(panel)
+        if index >= 0:
+            self.right_tabs.removeTab(index)
+        panel.deleteLater()
+
+    def _fetch_remote_extensions(self) -> None:
+        address = self.config_manager.app_config.plugin_api_url.strip()
+        if not address:
+            self.statusBar().showMessage(self._tr("plugin_api_missing"), 4000)
+            self._open_settings()
+            return
+        try:
+            request = urllib.request.Request(address, headers={"Accept": "application/json", "User-Agent": "DokuIDE/0.21.0"})
+            with urllib.request.urlopen(request, timeout=15) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+            manifests = payload.get("plugins", payload) if isinstance(payload, dict) else payload
+            if not isinstance(manifests, list):
+                raise ValueError("API must return a JSON list or {\"plugins\": [...]}.")
+            installed = 0
+            for manifest in manifests:
+                if isinstance(manifest, dict):
+                    ok, _message = self.plugin_manager.install_remote_plugin(manifest)
+                    installed += int(ok)
+            self._rebuild_plugins_menu()
+            self.statusBar().showMessage(self._tr("extensions_fetched", count=installed), 5000)
+        except Exception as exc:
+            QMessageBox.warning(self, self._tr("plugins"), self._tr("extensions_fetch_error", error=exc))

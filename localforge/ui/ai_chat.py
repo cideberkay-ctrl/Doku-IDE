@@ -97,6 +97,8 @@ class AIChatPanel(QWidget):
         self._stream_buffer = ""
         self._last_messages: list[dict[str, Any]] = []
         self._tool_rounds = 0
+        self._last_tool_round_signature = ""
+        self._repeated_tool_rounds = 0
 
         self.context_cache = SmartContextCache()
         self.task_memory: TaskMemory | None = None
@@ -133,6 +135,8 @@ class AIChatPanel(QWidget):
         self.header = QLabel("YAPAY ZEKA ASİSTANI (llama-server)")
         self.header.setObjectName("panelHeader")
         layout.addWidget(self.header)
+
+        self.model_selector = None
 
         self.status_label = QLabel("Hazır | Token: 0")
         layout.addWidget(self.status_label)
@@ -189,6 +193,10 @@ class AIChatPanel(QWidget):
         self.btn_undo.clicked.connect(self._on_undo)
         self.btn_clear.clicked.connect(self._on_clear_chat)
         self.btn_new_chat.clicked.connect(self._on_clear_chat)
+
+    def set_model_selector(self, selector: QWidget) -> None:
+        """Place model controls inside the AI workspace."""
+        self.layout().insertWidget(1, selector)
 
     # ---------------------------------------------------------
     # Chat display helpers
@@ -851,6 +859,8 @@ Gerçek araç kullanımı:
 
         self._last_messages = messages
         self._tool_rounds = 0
+        self._last_tool_round_signature = ""
+        self._repeated_tool_rounds = 0
         self._tool_result_status.clear()
 
         self.pending_plan = None
@@ -1047,6 +1057,7 @@ Gerçek araç kullanımı:
             return
 
         valid_calls: list[dict[str, Any]] = []
+        seen_call_ids: set[str] = set()
 
         for call in response.tool_calls:
             if not isinstance(call, dict):
@@ -1067,6 +1078,13 @@ Gerçek araç kullanımı:
                 )
                 continue
 
+            if call_id in seen_call_ids:
+                self._append_error(
+                    "Araç çağrısında yinelenen tool_call_id var; yinelenen çağrı çalıştırılmadı."
+                )
+                continue
+            seen_call_ids.add(call_id)
+
             if (
                 not isinstance(function_name, str)
                 or not function_name.strip()
@@ -1081,6 +1099,29 @@ Gerçek araç kullanımı:
         if not valid_calls:
             self._append_note(
                 "Çalıştırılabilir bir araç çağrısı alınamadı."
+            )
+            self._finish_request()
+            return
+
+        signature = json.dumps(
+            [
+                {
+                    "name": call.get("function", {}).get("name"),
+                    "arguments": self._parse_tool_arguments(call),
+                }
+                for call in valid_calls
+            ],
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        if signature == self._last_tool_round_signature:
+            self._repeated_tool_rounds += 1
+        else:
+            self._last_tool_round_signature = signature
+            self._repeated_tool_rounds = 0
+        if self._repeated_tool_rounds >= 2:
+            self._append_note(
+                "Aynı araç çağrıları art arda yinelendi. Olası döngü güvenlik için durduruldu."
             )
             self._finish_request()
             return

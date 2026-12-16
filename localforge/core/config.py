@@ -3,12 +3,21 @@
 from __future__ import annotations
 
 import json
+import shutil
+import sys
+import warnings
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from localforge.core.paths import legacy_config_path, resource_root, user_data_root
 
-DEFAULT_GLOBAL_CONFIG_DIR = Path("config")
+
+DEFAULT_GLOBAL_CONFIG_DIR = (
+    user_data_root() / "config"
+    if getattr(sys, "frozen", False)
+    else resource_root() / "config"
+)
 DEFAULT_GLOBAL_CONFIG_PATH = DEFAULT_GLOBAL_CONFIG_DIR / "settings.json"
 
 SUPPORTED_LANGUAGES = ("tr", "en")
@@ -259,6 +268,7 @@ class AppConfig:
     enabled_plugins: list[str] = field(
         default_factory=list
     )
+    plugin_api_url: str = ""
 
     ai: AIConfig = field(
         default_factory=AIConfig
@@ -341,6 +351,10 @@ class AppConfig:
             enabled_plugins=_safe_string_list(
                 data.get("enabled_plugins")
             ),
+            plugin_api_url=_safe_str(
+                data.get("plugin_api_url"),
+                "",
+            ),
             ai=AIConfig.from_dict(ai_data),
         )
 
@@ -421,6 +435,7 @@ class ConfigManager:
         self,
         global_path: Path | None = None,
     ) -> None:
+        self._migrate_legacy_settings = global_path is None
         self.global_path = (
             Path(global_path)
             if global_path is not None
@@ -435,6 +450,15 @@ class ConfigManager:
 
     def load_global(self) -> AppConfig:
         """Load settings.json or create default settings."""
+
+        if self._migrate_legacy_settings and not self.global_path.exists():
+            legacy = legacy_config_path()
+            if legacy.is_file() and legacy.resolve() != self.global_path.resolve():
+                try:
+                    self.global_path.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(legacy, self.global_path)
+                except OSError as exc:
+                    warnings.warn(f"Could not migrate legacy Doku IDE settings: {exc}", RuntimeWarning)
 
         if not self.global_path.exists():
             config = AppConfig()

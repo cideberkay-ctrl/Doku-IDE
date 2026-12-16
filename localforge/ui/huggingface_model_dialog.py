@@ -36,7 +36,7 @@ from localforge.core.system_monitor import get_system_stats
 HF_API = "https://huggingface.co/api"
 HF_DOWNLOAD = "https://huggingface.co"
 
-USER_AGENT = "LocalForge-IDE/1.1"
+USER_AGENT = "DokuIDE/0.21.0"
 
 
 # =========================================================
@@ -737,7 +737,7 @@ class HuggingFaceModelDialog(QDialog):
         self.current_file: dict[str, Any] | None = None
 
         self.setWindowTitle(
-            "LocalForge - Hugging Face Model Merkezi"
+            "DokuIDE - Hugging Face Model Merkezi"
         )
 
         self.resize(940, 680)

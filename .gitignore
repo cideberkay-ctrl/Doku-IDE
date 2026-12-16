@@ -231,3 +231,4 @@ __marimo__/
 config/settings.json
 config/settings.json.bak
 gitlocalforge/
+installer/output/

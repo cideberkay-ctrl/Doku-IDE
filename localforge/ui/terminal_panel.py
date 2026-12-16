@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -25,7 +26,7 @@ from localforge.core.security import is_dangerous_command
 
 
 class CommandWorker(QThread):
-    """Runs a shell/Python command in a background thread."""
+    """Runs a PowerShell/Python command in a background thread."""
 
     output_ready = Signal(str, int)  # combined output, return code
 
@@ -45,10 +46,14 @@ class CommandWorker(QThread):
 
     def run(self) -> None:
         try:
+            shell = shutil.which("pwsh") or shutil.which("powershell")
+            if not shell:
+                self.output_ready.emit("PowerShell (pwsh or powershell) was not found.", -1)
+                return
             proc = subprocess.run(
-                self.command,
+                [shell, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", self.command],
                 cwd=str(self.cwd) if self.cwd else None,
-                shell=True,
+                shell=False,
                 capture_output=True,
                 text=True,
                 encoding="utf-8",

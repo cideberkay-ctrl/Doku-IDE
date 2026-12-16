@@ -186,10 +186,14 @@ class SettingsDialog(QDialog):
         self.save_data_chk = QCheckBox(self)
         self.save_data_chk.setChecked(self.config_manager.app_config.save_data_enabled)
         self.save_data_chk.setMinimumHeight(36)
+        self.plugin_api_edit = QLineEdit(self.config_manager.app_config.plugin_api_url, self)
+        self.plugin_api_edit.setPlaceholderText("https://example.com/api.php")
+        self.plugin_api_edit.setClearButtonEnabled(True)
         general_layout.addWidget(self._add_card("settings_general_card", [
             ("language", self.language_combo),
             ("theme", self.theme_combo),
             ("data_saving", self.save_data_chk),
+            ("plugin_api_url", self.plugin_api_edit),
         ]))
         general_layout.addStretch(1)
         self.tabs.addTab(general_page, self._tr("settings_general_tab"))
@@ -549,6 +553,7 @@ class SettingsDialog(QDialog):
         self.config_manager.app_config.save_data_enabled = (
             self.save_data_chk.isChecked()
         )
+        self.config_manager.app_config.plugin_api_url = self.plugin_api_edit.text().strip()
 
         self.config_manager.save_global(
             force=True

@@ -53,7 +53,7 @@ class LocalForgeTitleBar(QWidget):
             )
         layout.addWidget(self.logo_label)
 
-        self.brand_label = QLabel("LocalForge", self)
+        self.brand_label = QLabel("Doku IDE", self)
         self.brand_label.setObjectName("titleBarBrand")
         layout.addWidget(self.brand_label)
 

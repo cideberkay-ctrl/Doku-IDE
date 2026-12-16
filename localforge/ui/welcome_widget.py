@@ -40,7 +40,7 @@ class WelcomeWidget(QWidget):
             ))
         left.addWidget(logo)
 
-        self.title = QLabel("LocalForge")
+        self.title = QLabel("Doku IDE")
         self.title.setObjectName("welcomeTitle")
         left.addWidget(self.title)
         self.subtitle = QLabel("Professional local AI development workspace")

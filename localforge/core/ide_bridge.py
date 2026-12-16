@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import fnmatch
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from localforge.ai.tools import AIToolRegistry, ToolResult
@@ -309,6 +312,33 @@ class IDEBridge:
                 handler=self._get_open_tabs,
                 parameters=self._object_schema(),
             ),
+            "search_files": ToolSpec(
+                name="search_files",
+                description="Dosya adlarında proje içi arama yapar; .gitignore ve yaygın sanal ortam/derleme klasörlerini atlar.",
+                requires_approval=False,
+                handler=self._search_files,
+                parameters=self._object_schema({
+                    "query": self._string_property("Dosya adında aranacak metin."),
+                    "limit": {"type": "integer", "description": "En fazla sonuç sayısı (1-200)."},
+                }, ["query"]),
+            ),
+            "search_in_files": ToolSpec(
+                name="search_in_files",
+                description="Metin dosyalarında tam metin araması yapar; binary ve yoksayılan dosyaları atlar.",
+                requires_approval=False,
+                handler=self._search_in_files,
+                parameters=self._object_schema({
+                    "query": self._string_property("Dosya içeriğinde aranacak metin."),
+                    "limit": {"type": "integer", "description": "En fazla eşleşme sayısı (1-200)."},
+                }, ["query"]),
+            ),
+            "get_project_info": ToolSpec(
+                name="get_project_info",
+                description="Açık proje adı, kökü, dosya sayısı ve Git kökü hakkında bilgi verir.",
+                requires_approval=False,
+                handler=self._get_project_info,
+                parameters=self._object_schema(),
+            ),
         }
 
     # ---------------------------------------------------------
@@ -503,6 +533,95 @@ class IDEBridge:
             "Açık sekmeler",
             self._get_open_tabs_list(),
         )
+
+    def _iter_searchable_files(self):
+        root = self.project_manager.project_root
+        if root is None or not root.is_dir():
+            raise ValueError("Açık proje klasörü yok.")
+        root = root.resolve()
+        ignored_dirs = {".git", ".venv", "venv", "__pycache__", ".localforge", "node_modules", "dist", "build", ".mypy_cache", ".pytest_cache"}
+        ignore_file = root / ".gitignore"
+        patterns = []
+        if ignore_file.is_file():
+            patterns = [line.strip() for line in ignore_file.read_text(encoding="utf-8", errors="replace").splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        for current, dirs, files in os.walk(root):
+            current_path = Path(current)
+            rel_dir = current_path.relative_to(root).as_posix()
+            dirs[:] = [name for name in dirs if name not in ignored_dirs and not self._ignored_by_gitignore((f"{rel_dir}/" if rel_dir != "." else "") + name + "/", patterns)]
+            for name in files:
+                path = current_path / name
+                relative = path.relative_to(root).as_posix()
+                if not self._ignored_by_gitignore(relative, patterns):
+                    yield root, path, relative
+
+    @staticmethod
+    def _ignored_by_gitignore(relative: str, patterns: list[str]) -> bool:
+        ignored = False
+        candidate = relative.strip("/")
+        for raw in patterns:
+            negated = raw.startswith("!")
+            pattern = raw[1:] if negated else raw
+            directory_only = pattern.endswith("/")
+            pattern = pattern.strip("/")
+            matched = fnmatch.fnmatch(candidate, pattern) or any(fnmatch.fnmatch(part, pattern) for part in candidate.split("/"))
+            if directory_only:
+                matched = matched or any(fnmatch.fnmatch("/".join(candidate.split("/")[:i]), pattern) for i in range(1, len(candidate.split("/"))))
+            if matched:
+                ignored = not negated
+        return ignored
+
+    def _search_files(self, args: dict[str, Any], _approved: bool) -> ToolResult:
+        query = args.get("query")
+        limit = args.get("limit", 100)
+        if not isinstance(query, str) or not query.strip():
+            return ToolResult(False, "query boş olmayan metin olmalıdır.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            return ToolResult(False, "limit 1 ile 200 arasında olmalıdır.")
+        try:
+            matches = [rel for _, _, rel in self._iter_searchable_files() if query.casefold() in Path(rel).name.casefold()]
+            return ToolResult(True, f"{min(len(matches), limit)} sonuç bulundu.", {"paths": matches[:limit], "truncated": len(matches) > limit})
+        except Exception as exc:
+            return ToolResult(False, f"Dosya araması başarısız: {exc}")
+
+    def _search_in_files(self, args: dict[str, Any], _approved: bool) -> ToolResult:
+        query = args.get("query")
+        limit = args.get("limit", 100)
+        if not isinstance(query, str) or not query:
+            return ToolResult(False, "query boş olmayan metin olmalıdır.")
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+            return ToolResult(False, "limit 1 ile 200 arasında olmalıdır.")
+        results = []
+        try:
+            for _, path, relative in self._iter_searchable_files():
+                try:
+                    with path.open("rb") as stream:
+                        sample = stream.read(8192)
+                        if b"\0" in sample:
+                            continue
+                        stream.seek(0)
+                        for line_number, line in enumerate(stream, 1):
+                            decoded = line.decode("utf-8", errors="replace").rstrip("\r\n")
+                            if query.casefold() in decoded.casefold():
+                                results.append({"path": relative, "line": line_number, "text": decoded[:500]})
+                                if len(results) >= limit:
+                                    return ToolResult(True, f"En fazla {limit} eşleşme gösteriliyor.", {"matches": results, "truncated": True})
+                except OSError:
+                    continue
+            return ToolResult(True, f"{len(results)} eşleşme bulundu.", {"matches": results, "truncated": False})
+        except Exception as exc:
+            return ToolResult(False, f"İçerik araması başarısız: {exc}")
+
+    def _get_project_info(self, _args: dict[str, Any], _approved: bool) -> ToolResult:
+        root = self.project_manager.project_root
+        if root is None or not root.is_dir():
+            return ToolResult(False, "Açık proje klasörü yok.")
+        try:
+            root = root.resolve()
+            count = sum(1 for _ in self._iter_searchable_files())
+            git_root = next((parent for parent in (root, *root.parents) if (parent / ".git").exists()), None)
+            return ToolResult(True, "Proje bilgisi", {"name": root.name, "root": str(root), "file_count": count, "git_root": str(git_root) if git_root else None})
+        except Exception as exc:
+            return ToolResult(False, f"Proje bilgisi alınamadı: {exc}")
 
     # ---------------------------------------------------------
     # Editor state

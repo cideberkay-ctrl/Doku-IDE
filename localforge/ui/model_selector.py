@@ -8,6 +8,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QComboBox,
     QHBoxLayout,
+    QVBoxLayout,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -71,14 +72,18 @@ class ModelSelectorWidget(QWidget):
         self.refresh_models()
 
     def _build_ui(self) -> None:
-        layout = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(6)
+        layout = QHBoxLayout()
 
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(6)
 
         self.combo = QComboBox(self)
-        self.combo.setMinimumWidth(240)
-        self.combo.setMaximumWidth(360)
+        self.combo.setMinimumWidth(0)
+        self.combo.setMaximumWidth(240)
+        self.combo.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo.setMinimumContentsLength(18)
         self.combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
@@ -98,7 +103,9 @@ class ModelSelectorWidget(QWidget):
         self.btn_stop.setEnabled(False)
 
         self.status_lbl = QLabel("Model: Offline", self)
-        self.status_lbl.setMaximumWidth(150)
+        self.status_lbl.setMaximumWidth(120)
+        self.status_lbl.setMinimumWidth(0)
+        self.status_lbl.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.status_lbl.setStyleSheet(
             "color: #a6adc8;"
         )
@@ -106,18 +113,28 @@ class ModelSelectorWidget(QWidget):
         self.gguf_label = QLabel("GGUF Model:", self)
         layout.addWidget(self.gguf_label)
         layout.addWidget(self.combo)
-        layout.addWidget(self.btn_refresh)
-        layout.addWidget(self.btn_huggingface)
-        layout.addWidget(self.btn_load)
-        layout.addWidget(self.btn_stop)
         layout.addWidget(self.status_lbl)
+        outer.addLayout(layout)
+
+        controls = QHBoxLayout()
+        controls.setSpacing(6)
+        controls.addWidget(self.btn_refresh)
+        controls.addWidget(self.btn_huggingface, 1)
+        controls.addWidget(self.btn_load, 1)
+        controls.addWidget(self.btn_stop, 1)
+        for button in (self.btn_refresh, self.btn_huggingface, self.btn_load, self.btn_stop):
+            button.setMinimumWidth(0)
+            button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setMinimumHeight(32)
+        outer.addLayout(controls)
 
         self.setSizePolicy(
             QSizePolicy.Policy.Preferred,
             QSizePolicy.Policy.Fixed,
         )
-        self.setMinimumWidth(self.sizeHint().width())
-        self.setMaximumHeight(36)
+        self.setMinimumWidth(0)
+        self.setMinimumHeight(88)
+        self.setMaximumHeight(110)
 
         self.btn_refresh.clicked.connect(
             self.refresh_models
@@ -245,23 +262,14 @@ class ModelSelectorWidget(QWidget):
             language_manager=self.language_manager,
         )
 
-        dialog.exec()
+        main_window = self.window()
+        if hasattr(main_window, "show_model_center"):
+            main_window.show_model_center(dialog)
+        else:
+            dialog.show()
 
-        downloaded_paths = list(
-            dialog.downloaded_paths
-        )
-
-        self.refresh_models()
-
-        # Select the most recently downloaded model,
-        # but do not automatically start the server.
-        if downloaded_paths:
-            target = downloaded_paths[-1]
-
-            for index in range(self.combo.count()):
-                if self.combo.itemData(index) == target:
-                    self.combo.setCurrentIndex(index)
-                    break
+        # The embedded panel refreshes the selector after downloads through
+        # MainWindow; no modal exec loop is used here.
 
             self.status_lbl.setText(
                 self._tr("model_download_ready")

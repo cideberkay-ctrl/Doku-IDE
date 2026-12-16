@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QStyle
+
+from localforge.core.paths import resource_root
 
 
 SUPPORTED_ICON_EXTS = (".png", ".svg", ".ico")
@@ -27,11 +30,13 @@ class IconManager:
     """Loads custom icons from icons/ directory with brand matching and fallbacks."""
 
     def __init__(self, icons_root: Path | None = None) -> None:
-        self.icons_root = (icons_root or (Path(__file__).resolve().parents[2] / "icons")).resolve()
+        self.icons_root = (icons_root or (resource_root() / "icons")).resolve()
         self._cache: dict[str, Path] = {}
         self.refresh()
 
     def ensure_directories(self) -> None:
+        if getattr(sys, "frozen", False):
+            return
         for sub in ("brands", "models", "filetypes", "app", "themes"):
             (self.icons_root / sub).mkdir(parents=True, exist_ok=True)
 
@@ -41,6 +46,8 @@ class IconManager:
         self._cache.clear()
         for sub in ("brands", "models", "filetypes", "app", "themes"):
             folder = self.icons_root / sub
+            if not folder.is_dir():
+                continue
             for path in sorted(folder.iterdir()):
                 if path.is_file() and path.suffix.lower() in SUPPORTED_ICON_EXTS:
                     key = f"{sub}/{path.stem.lower()}"
