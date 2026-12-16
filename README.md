@@ -1,138 +1,171 @@
-# Doku IDE
+<p align="center">
+  <img src="icons/app/logo.png" width="140" alt="DokuIDE Logo">
+</p>
 
-**A modern, AI-powered desktop development environment built with Python and PySide6.**
+<h1 align="center">DokuIDE</h1>
 
-Doku IDE is a desktop IDE designed to make software development more productive by combining a clean coding environment with locally running AI assistants.
+<p align="center">
+  A Local AI-Powered Python IDE
+</p>
 
-The project focuses on local AI integration, intelligent coding assistance, file operations, and a modern user experience.
+
+
+# DokuIDE
+
+**A modern, open-source Python IDE powered by local artificial intelligence.**
+
+DokuIDE is a desktop development environment built entirely with Python and PySide6. It integrates local AI models into the coding workflow, enabling AI-assisted code generation, editing, analysis, and project management.
+
+**Run AI locally. Code privately. Stay in control.**
+
+---
+
+![Main Window](screenshots/main-window.png) 
+
 
 ## ✨ Features
 
-- **Modern Interface** — A clean, customizable desktop interface.
-- **Local AI Integration** — Run AI models locally through llama.cpp and compatible local inference servers.
-- **AI Coding Assistant** — Get coding help, explanations, and project-aware assistance.
-- **Project Explorer** — Browse and manage project files and folders.
-- **Code Editor** — Work with source files inside an integrated editor.
-- **AI File Operations** — Create, read, edit, move, and manage project files through AI tools.
-- **Change Review** — Review proposed AI modifications before applying them.
-- **Backup & Undo** — Protect project files during AI-assisted modifications.
-- **Model Management** — Select and manage locally available GGUF models.
-- **System Monitoring** — Monitor CPU, RAM, GPU, and VRAM usage.
-- **Customizable Themes** — Personalize the interface.
-- **Multilingual Interface** — Support for English and Turkish.
+### 🖥️ Modern Development Environment
+- Modern four-panel desktop interface.
+- Dark and light themes.
+- Turkish and English language support.
+- Tab-based code editor.
+- Python syntax highlighting.
+- Line numbers and automatic indentation.
+- File and folder management.
+- Integrated project explorer.
 
-## 🖥️ Technology Stack
+### 🤖 Local AI Integration
+- Ollama support.
+- llama.cpp support.
+- OpenAI-compatible API support.
+- GGUF model support.
+- Hugging Face model discovery and downloads.
+- Natural language coding instructions.
+- Project-based AI chat history.
+- Model and token status indicators.
 
-| Technology | Purpose                    |
-| ---------- | -------------------------- |
-| Python     | Core application           |
-| PySide6    | Desktop GUI                |
-| llama.cpp  | Local AI inference         |
-| GGUF       | Local model format         |
-| Requests   | HTTP communication         |
-| psutil     | System resource monitoring |
+### 🛠️ AI Coding Assistant
+- Analyze project files.
+- Create new files and folders.
+- Edit existing source code.
+- Generate structured change plans.
+- Preview proposed modifications.
+- Require user approval before applying changes.
+- Undo the latest modifications.
 
-## 📋 Requirements
+### 🔒 Security and Backup
+- Safe project path validation.
+- Restricted access outside the project directory.
+- User approval for AI-generated file modifications.
+- Automatic file backups.
+- Backup storage in `.localforge/backups/`.
+- One-click undo functionality.
+- Protection against potentially dangerous terminal commands.
 
-- Windows 10/11
-- Python 3.10 or newer
-- 8 GB RAM minimum (16 GB recommended)
-- A compatible local AI model
-- llama.cpp or another supported local inference server
+### ⚡ Integrated Terminal
+- Built-in terminal and output panel.
+- Run the active Python file using `F5`.
+- View execution output and errors.
+- Track command and execution history.
 
-GPU acceleration is optional. Performance depends on the selected model and available hardware.
+---
+
+## 📸 Screenshots
+
+<!-- Add application screenshots here -->
+
+Screenshots will be added in a future update.
+
+---
+
+## 💻 Requirements
+
+- Python 3.10 or newer.
+- PySide6.
+- Windows or Linux desktop environment.
+- A compatible local AI server for local AI features.
+- Sufficient RAM or VRAM depending on the selected model.
+
+Model performance depends on the hardware, model architecture, and server configuration.
+
+---
 
 ## 🚀 Installation
 
-### 1. Clone the repository
+### 1. Clone the Repository
 
 ```bash
-git clone https://github.com/cideberkay-ctrl/Doku-IDE.git
-cd Doku-IDE
+git clone https://github.com/cideberkay-ctrl/LocalForge.git
+cd LocalForge
 ```
 
-### 2. Create a virtual environment
+### 2. Create a Virtual Environment
 
 ```bash
 python -m venv .venv
 ```
 
-### 3. Activate the environment
-
-**Windows PowerShell:**
+**Windows:**
 
 ```powershell
-.\.venv\Scripts\Activate.ps1
+.venv\Scripts\activate
 ```
 
-### 4. Install dependencies
+**Linux:**
+
+```bash
+source .venv/bin/activate
+```
+
+### 3. Install Dependencies
 
 ```bash
 pip install -r requirements.txt
 ```
 
-### 5. Run Doku IDE
+### 4. Start Your Local AI Server
+
+For example, using Ollama:
+
+```bash
+ollama serve
+```
+
+Download a coding model:
+
+```bash
+ollama pull qwen2.5-coder:7b
+```
+
+### 5. Launch DokuIDE
 
 ```bash
 python run.py
 ```
 
-## 🤖 Local AI Setup
+---
 
-Doku IDE is designed around local AI inference.
+## 🧠 Supported AI Backends
 
-1. Install [llama.cpp](https://github.com/ggml-org/llama.cpp).
-2. Download a compatible GGUF model.
-3. Start a local inference server.
-4. Configure the server connection in Doku IDE.
-5. Select your model and start coding.
+| Backend | Integration |
+|---|---|
+| Ollama | Local model server |
+| llama.cpp | GGUF model inference |
+| OpenAI-Compatible APIs | API integration |
+| Hugging Face | Model discovery and downloads |
 
-The default local server address is:
-
-```text
-http://127.0.0.1:8080
-```
-
-Actual model performance depends on available RAM, VRAM, model size, and quantization.
-
-## 🛡️ Safety & File Operations
-
-Doku IDE is designed to keep AI-assisted project modifications reviewable.
-
-- Project-scoped file access.
-- Safe path validation.
-- Backups before supported modifications.
-- Reviewable file changes.
-- User approval for sensitive operations.
-- Protection against unintended project modifications.
-
-## 🌍 Languages
-
-- English
-- Turkish
-
-## 📸 Screenshots
-
-## 🗺️ Roadmap
-
-- [ ] Improve AI tool execution reliability.
-- [ ] Expand local model compatibility.
-- [ ] Improve multi-file editing workflows.
-- [ ] Add more editor features.
-- [ ] Improve model download and management.
-- [ ] Expand localization.
-- [ ] Improve packaging and distribution.
-
-## 🤝 Contributing
-
-Contributions, bug reports, and feature suggestions are welcome.
-
-Feel free to open an issue or submit a pull request.
-
-## 📄 License
-
-The project currently has no declared open-source license. A license will be added separately.
+Available features depend on the selected backend and configuration.
 
 ---
 
-**Doku IDE** — Your code. Your models. Your environment.
+---
+
+## 🔐 Security
+
+DokuIDE is designed to keep users in control of AI-generated project modifications.
+
+Proposed changes can be reviewed before approval, and backups are created to help recover previous file versions.
+
+Users should still review terminal commands and external AI server configurations carefully.
+
